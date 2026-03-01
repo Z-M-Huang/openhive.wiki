@@ -14,6 +14,7 @@ Personal AI agent orchestration platform. Users interact with a main assistant v
 | [[Core Interfaces]] | Go interfaces for all components (config, orchestrator, WS hub, stores) |
 | [[Logging]] | DB-backed verbose logging, auto-archive strategy |
 | [[Reference Patterns]] | NanoClaw and dev-buddy patterns adapted for OpenHive |
+| [[Testing Standards]] | Coverage requirements, interface-first design, phase gate tests, patterns |
 | [[Architecture Decisions]] | 50 documented decisions with context and rationale |
 
 ## Key Concepts
