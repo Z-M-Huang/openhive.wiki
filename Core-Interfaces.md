@@ -1,343 +1,648 @@
 # OpenHive - Core Interfaces
 
-All external dependencies accessed through Go interfaces for 100% test coverage via mocking.
+All external dependencies are accessed through TypeScript interfaces defined in a single file (`src/domain/interfaces.ts`) in the unified codebase. This enables 100% test coverage via manual test doubles -- no mocking library required. Every concrete implementation satisfies one or more of these contracts.
 
-**ID Convention:** Methods accepting `teamID` expect a TID (`tid-xxx-xxx`). Methods accepting `teamName` expect a human-readable name (`"backend-team"`). Config files use names; wire protocol uses TIDs. Go resolves name→TID at config load time.
+Methods that perform I/O return `Promise<T>` and throw on error. Synchronous methods are documented as such.
+
+**ID Convention:** Methods accepting `teamID` expect a TID (`tid-xxx-xxx`) on the wire protocol. Methods accepting `slug` expect the filesystem directory name (`backend-team`). Methods accepting `workspacePath` expect the full path to the team's workspace directory (e.g., `.run/workspace/teams/backend-team/`). Team configs (`team.yaml`) live in workspace directories, not in `data/`. The WebSocket protocol uses TIDs. The root orchestrator resolves slug to TID at config load time.
+
+**Type safety:** `Record<string, unknown>` is never used. All dynamic maps use `Record<string, JsonValue>` with type guard validation at the boundary.
+
+---
 
 ## Config Management
 
-```go
-// internal/config/interfaces.go
+### ConfigLoader
 
-type ConfigManager interface {
-    // Master config
-    LoadMaster() (*MasterConfig, error)
-    SaveMaster(cfg *MasterConfig) error
-    ValidateMaster(cfg *MasterConfig) error
-    WatchMaster(callback func(*MasterConfig)) error
+Handles config file I/O and live-reload watching. Master config (`openhive.yaml`) and provider presets (`providers.yaml`) live in `data/`. Team configs (`team.yaml`) live in each team's workspace directory (e.g., `.run/workspace/teams/backend-team/team.yaml`). Watch methods register callbacks and return a Promise that resolves once the watcher is established.
 
-    // Provider presets (data/providers.yaml)
-    LoadProviders() (*ProvidersConfig, error)
-    SaveProviders(cfg *ProvidersConfig) error
-    ValidateProviders(cfg *ProvidersConfig) error
-    WatchProviders(callback func(*ProvidersConfig)) error
+```typescript
+// src/domain/interfaces.ts
 
-    // Team configs
-    LoadTeam(teamName string) (*TeamConfig, error)
-    SaveTeam(teamName string, cfg *TeamConfig) error
-    ValidateTeam(cfg *TeamConfig) error
-    ListTeams() ([]string, error)
-    CreateTeamDir(teamName string) error  // creates data/teams/<name>/ + team.yaml + agents/ + skills/ (NOT workspace — workspaces are separate at data/workspaces/)
-    DeleteTeamDir(teamName string) error
-    WatchTeam(teamName string, callback func(*TeamConfig)) error
-
-    // Org chart (derived from team configs)
-    GetOrgChart() (*OrgChart, error)
-    GetAgentByAID(aid string) (*AgentConfig, error)
-    GetTeamForAgent(aid string) (string, error)  // which team container does this agent run in
-    GetLeadTeams(aid string) ([]string, error)   // which teams does this agent lead
+interface ConfigLoader {
+  loadMaster(): Promise<MasterConfig>;
+  saveMaster(cfg: MasterConfig): Promise<void>;
+  getMaster(): MasterConfig;
+  loadProviders(): Promise<Record<string, Provider>>;
+  saveProviders(providers: Record<string, Provider>): Promise<void>;
+  loadTeam(workspacePath: string): Promise<Team>;
+  saveTeam(workspacePath: string, team: Team): Promise<void>;
+  watchMaster(callback: (cfg: MasterConfig) => void): Promise<void>;
+  watchProviders(callback: (providers: Record<string, Provider>) => void): Promise<void>;
+  watchTeam(workspacePath: string, callback: (team: Team) => void): Promise<void>;
+  stopWatching(): void;
 }
 ```
 
-## Agent Registry
+### OrgChart
 
-```go
-// internal/domain/agent.go
+Provides hierarchy query operations on the agent/team structure. All methods are synchronous (in-memory index queries after initial build). `rebuildFromConfig` throws on structural inconsistency.
 
-type AgentRegistry interface {
-    // Agent lookup by AID
-    GetAgent(aid string) (*Agent, error)
-    ListAgents() ([]*Agent, error)
+```typescript
+// src/domain/interfaces.ts
 
-    // Agent-team relationships
-    GetHomeTeam(aid string) (string, error)       // team where agent runs as member
-    GetLedTeams(aid string) ([]string, error)      // teams where agent is the lead
-    IsAuthorized(fromAID, toAID string) bool       // can fromAID communicate with toAID?
-
-    // Org chart queries
-    GetTeamMembers(teamName string) ([]*Agent, error)
-    GetTeamLead(teamName string) (*Agent, error)
-    GetSupervisor(aid string) (*Agent, error)      // agent's team lead
-    GetSubordinates(aid string) ([]*Agent, error)  // agents this one manages (as team lead)
-
-    // Refresh from config files
-    Reload() error
+interface OrgChart {
+  getOrgChart(): Record<string, Team>;
+  getAgentByAID(aid: string): Agent;
+  getTeamBySlug(slug: string): Team;
+  getTeamForAgent(aid: string): Team;
+  getLeadTeams(aid: string): string[];
+  getSubordinates(aid: string): Agent[];
+  getSupervisor(aid: string): Agent | null;
+  rebuildFromConfig(master: MasterConfig, teams: Record<string, Team>): void;
 }
 ```
 
-## Go Orchestrator
-
-```go
-// internal/orchestrator/interfaces.go
-
-type GoOrchestrator interface {
-    // Task dispatch (top-down)
-    DispatchTask(ctx context.Context, task *Task) error
-    CancelTask(ctx context.Context, taskID string) error
-    GetTaskStatus(ctx context.Context, taskID string) (*TaskStatus, error)
-
-    // Result handling (bottom-up)
-    HandleTaskResult(ctx context.Context, result *TaskResult) error
-    HandleEscalation(ctx context.Context, escalation *Escalation) error
-    HandleCallback(ctx context.Context, callback *TaskCallback) error
-
-    // Inter-container message routing
-    RouteMessage(ctx context.Context, fromAID string, toAID string, msg *AgentMessage) error
-
-    // Hierarchy enforcement
-    ValidateRoute(fromAID, toAID string) error  // check if communication is allowed
-}
-```
-
-## WebSocket Hub
-
-```go
-// internal/ws/interfaces.go
-
-// WSHub manages all WebSocket connections to containers.
-type WSHub interface {
-    // Connection management
-    RegisterContainer(teamID string, conn *websocket.Conn) error
-    UnregisterContainer(teamID string) error
-    GetConnection(teamID string) (*websocket.Conn, error)
-    IsConnected(teamID string) bool
-
-    // Send messages to containers
-    SendToContainer(ctx context.Context, teamID string, msg *WSMessage) error
-
-    // Handle incoming messages from containers
-    OnMessage(handler func(teamID string, msg *WSMessage))
-
-    // Lifecycle
-    Start(ctx context.Context) error
-    Stop(ctx context.Context) error
-}
-
-// WSMessage is the internal Go representation for routing.
-// The wire format is flat JSON with "type" at the top level (see [[WebSocket Protocol]]).
-// Data holds the raw JSON body for type-specific deserialization after reading the type field.
-type WSMessage struct {
-    Type string          `json:"type"`
-    Data json.RawMessage `json:"-"` // raw bytes for type-specific unmarshal, not serialized directly
-}
-```
+---
 
 ## Container Management
 
-```go
-// internal/container/interfaces.go
+### ContainerRuntime
 
-type ContainerRuntime interface {
-    CreateContainer(ctx context.Context, config ContainerConfig) (string, error)
-    StartContainer(ctx context.Context, id string) error
-    StopContainer(ctx context.Context, id string, timeout time.Duration) error
-    RemoveContainer(ctx context.Context, id string) error
-    ContainerLogs(ctx context.Context, id string) (io.ReadCloser, error)
-    InspectContainer(ctx context.Context, id string) (*ContainerInfo, error)
-    ListContainers(ctx context.Context, labels map[string]string) ([]ContainerInfo, error)
-    EnsureNetwork(ctx context.Context, name string) error
-    ImageExists(ctx context.Context, image string) (bool, error)
-}
+Low-level Docker container operations. `stopContainer` timeout is in milliseconds. Backed by `dockerode`.
 
-type ContainerManager interface {
-    EnsureRunning(ctx context.Context, teamName string) (*ContainerInfo, error)
-    Stop(ctx context.Context, teamName string) error
-    Cleanup(ctx context.Context) error  // remove orphans
-    ListRunning(ctx context.Context) ([]ContainerStatus, error)
-    GetLogs(ctx context.Context, teamName string) (io.ReadCloser, error)
+```typescript
+// src/domain/interfaces.ts
+
+interface ContainerRuntime {
+  createContainer(config: ContainerConfig): Promise<string>;
+  startContainer(containerID: string): Promise<void>;
+  stopContainer(containerID: string, timeoutMs: number): Promise<void>;
+  removeContainer(containerID: string): Promise<void>;
+  inspectContainer(containerID: string): Promise<ContainerInfo>;
+  listContainers(): Promise<ContainerInfo[]>;
 }
 ```
 
-## Heartbeat Monitor
+### ContainerManager
 
-```go
-// internal/orchestrator/heartbeat.go
+Higher-level container lifecycle management. `getStatus` and `getContainerID` are synchronous (in-memory lookups). Only the root container has Docker socket access and spawns all containers. Non-root containers request child team creation via SDK tool -> WebSocket -> root orchestrator. Root sends `container_init` to children after spawning. The team's workspace directory is mounted at `/app/workspace` inside the container (fixed path).
 
-type HeartbeatMonitor interface {
-    // Track heartbeats from containers
-    RecordHeartbeat(teamID string, hb *Heartbeat) error
+```typescript
+// src/domain/interfaces.ts
 
-    // Query agent status
-    GetAgentStatus(aid string) (*AgentStatus, error)
-    GetTeamStatus(teamID string) ([]*AgentStatus, error)
-    GetAllStatus() (map[string][]*AgentStatus, error)
-
-    // Health monitoring
-    GetUnhealthyContainers() ([]string, error)  // no heartbeat within 90s (3 missed)
-    GetTimedOutAgents() ([]*AgentTimeout, error) // busy past timeout_minutes
-
-    // Lifecycle
-    Start(ctx context.Context) error  // starts monitoring goroutine
-    Stop(ctx context.Context) error
-}
-
-type AgentStatus struct {
-    AID           string
-    Status        string    // idle, busy, error, starting
-    TaskID        string    // if busy
-    Detail        string    // current SDK activity (tool use, text generation, etc.)
-    ElapsedSecs   int       // if busy, seconds since task started
-    LastHeartbeat time.Time
+interface ContainerManager {
+  ensureRunning(teamSlug: string): Promise<void>;
+  provisionTeam(teamSlug: string, secrets: Record<string, string>): Promise<void>;
+  removeTeam(teamSlug: string): Promise<void>;
+  restartTeam(teamSlug: string): Promise<void>;
+  stopTeam(teamSlug: string): Promise<void>;
+  cleanup(): Promise<void>;
+  getStatus(teamSlug: string): ContainerState;
+  getContainerID(teamSlug: string): string;
 }
 ```
 
-## SDK Tool Handler
+---
 
-```go
-// internal/orchestrator/tools.go
+## WebSocket
 
-// SDKToolHandler processes tool_call messages from containers (main assistant / team leads).
-type SDKToolHandler interface {
-    // Handle a tool call from an agent (received via WebSocket)
-    HandleToolCall(ctx context.Context, sourceAID string, call *ToolCall) (*ToolResult, error)
+### WSConnection
 
-    // Register available tools
-    GetMainAssistantTools() []ToolDefinition
-    GetTeamLeadTools() []ToolDefinition
+Represents a single WebSocket connection to a team container.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface WSConnection {
+  send(msg: Buffer | string): Promise<void>;
+  close(): Promise<void>;
+  teamID(): string;
 }
 ```
 
-## Messaging Channels
+### WSHub
 
-```go
-// internal/channel/interfaces.go
+Manages all WebSocket connections from the root container to non-root containers (hub-and-spoke). Routes messages between containers based on org chart hierarchy. Logs escalation hops to SQLite and stdout. `getUpgradeHandler` returns a `FastifyUpgradeHandler` -- a function registered as a Fastify WebSocket route handler via `@fastify/websocket`. Routes are registered at startup rather than per-request.
 
-// ChannelAdapter - implement this interface for any messaging platform.
-// No limit on channel types: Discord, WhatsApp, email, Slack, Telegram, SMS, etc.
-type ChannelAdapter interface {
-    Name() string                                          // "discord", "whatsapp", "email", etc.
-    Connect(ctx context.Context) error
-    Disconnect(ctx context.Context) error
-    IsConnected() bool
-    OwnsJID(jid string) bool                               // does this adapter own this JID?
-    SendMessage(ctx context.Context, jid string, text string) error
-    SetTyping(ctx context.Context, jid string, typing bool) error
-}
+```typescript
+// src/domain/interfaces.ts
 
-type MessageCallback func(chatJID string, msg *IncomingMessage)
-type MetadataCallback func(chatJID string, metadata *ChatMetadata)
+type FastifyUpgradeHandler = (socket: unknown, request: unknown) => void | Promise<void>;
 
-type MessageRouter interface {
-    // Register channel adapters (extensible — any number of channels)
-    RegisterChannel(adapter ChannelAdapter) error
-
-    // Set callbacks
-    OnMessage(cb MessageCallback)
-    OnMetadata(cb MetadataCallback)
-
-    // Route outbound message to correct channel
-    SendResponse(ctx context.Context, jid string, text string) error
-
-    // Start/stop message polling loop
-    Start(ctx context.Context) error
-    Stop(ctx context.Context) error
+interface WSHub {
+  registerConnection(teamID: string, conn: WSConnection): void;
+  unregisterConnection(teamID: string): void;
+  sendToTeam(teamID: string, msg: Buffer | string): Promise<void>;
+  broadcastAll(msg: Buffer | string): Promise<void>;
+  generateToken(teamID: string): string;
+  getUpgradeHandler(): FastifyUpgradeHandler;
+  getConnectedTeams(): string[];
+  setOnMessage(handler: (teamID: string, msg: Buffer) => void): void;
+  setOnConnect(handler: (teamID: string) => void): void;
+  close(): Promise<void>;
 }
 ```
 
-## Persistence (GORM Stores)
+> Protocol version validation occurs during the WebSocket handshake. The `WSHub` validates `protocol_version` from the `ready` message against its own version. Major version mismatches cause connection rejection.
 
-```go
-// internal/store/interfaces.go
+---
 
-type TaskStore interface {
-    CreateTask(ctx context.Context, task *Task) error
-    GetTask(ctx context.Context, id string) (*Task, error)
-    UpdateTask(ctx context.Context, id string, updates map[string]interface{}) error
-    ListTasks(ctx context.Context, filter TaskFilter) ([]*Task, int64, error)
-    GetTaskDAG(ctx context.Context, rootID string) (*TaskDAG, error)  // full dependency graph
-    CreateTaskResult(ctx context.Context, result *TaskResult) error
-    CreateTaskEvent(ctx context.Context, event *TaskEvent) error
-    ListTaskEvents(ctx context.Context, taskID string) ([]*TaskEvent, error)
+## Messaging / Channels
 
-    // Dependency management
-    AddDependency(ctx context.Context, taskID string, dependsOnID string) error
-    GetBlockedTasks(ctx context.Context) ([]*Task, error)
-    GetUnblockedTasks(ctx context.Context, parentID string) ([]*Task, error)
-}
+### ChannelAdapter
 
-type MessageStore interface {
-    StoreMessage(ctx context.Context, msg *Message) error
-    GetMessages(ctx context.Context, chatJID string, since time.Time, limit int) ([]*Message, error)
-    GetLastTimestamp(ctx context.Context) (time.Time, error)
-    SetLastTimestamp(ctx context.Context, t time.Time) error
-    GetAgentTimestamp(ctx context.Context, chatJID string) (time.Time, error)
-    SetAgentTimestamp(ctx context.Context, chatJID string, t time.Time) error
-}
+Interface for any messaging platform (Discord, WhatsApp, etc.). `onMessage` and `onMetadata` register callbacks synchronously. `connect`, `disconnect`, and `sendMessage` are async I/O operations.
 
-type LogStore interface {
-    CreateLog(ctx context.Context, entry *LogEntry) error
-    ListLogs(ctx context.Context, filter LogFilter) ([]*LogEntry, int64, error)
-    GetLogCount(ctx context.Context) (int64, error)
-    GetOldestLogs(ctx context.Context, limit int) ([]*LogEntry, error)
-    DeleteLogs(ctx context.Context, ids []uint) error
-    EstimateSize(ctx context.Context) (int64, error)  // bytes
-}
+```typescript
+// src/domain/interfaces.ts
 
-type SessionStore interface {
-    GetSession(ctx context.Context, teamName string, aid string) (*AgentSession, error)
-    SaveSession(ctx context.Context, session *AgentSession) error
-    DeleteSession(ctx context.Context, teamName string, aid string) error
-    ListSessions(ctx context.Context) ([]*AgentSession, error)
+interface ChannelAdapter {
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+  sendMessage(jid: string, content: string): Promise<void>;
+  getJIDPrefix(): string;
+  isConnected(): boolean;
+  onMessage(callback: (jid: string, content: string) => void): void;
+  onMetadata(callback: (jid: string, metadata: Record<string, string>) => void): void;
 }
 ```
+
+### MessageRouter
+
+Connects messaging channels to the orchestrator. `getChannels` returns a map of prefix to `isConnected` boolean.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface MessageRouter {
+  registerChannel(adapter: ChannelAdapter): Promise<void>;
+  unregisterChannel(prefix: string): Promise<void>;
+  routeInbound(jid: string, content: string): Promise<void>;
+  routeOutbound(jid: string, content: string): Promise<void>;
+  getChannels(): Record<string, boolean>;
+}
+```
+
+---
+
+## Persistence (Stores)
+
+All store interfaces use Drizzle ORM with SQLite (WAL mode). Methods throw on database error.
+
+### TaskStore
+
+```typescript
+// src/domain/interfaces.ts
+
+interface TaskStore {
+  create(task: Task): Promise<void>;
+  get(id: string): Promise<Task>;
+  update(task: Task): Promise<void>;
+  delete(id: string): Promise<void>;
+  listByTeam(teamSlug: string): Promise<Task[]>;
+  listByStatus(status: TaskStatus): Promise<Task[]>;
+  getSubtree(rootID: string): Promise<Task[]>;
+
+  /** Get the list of task IDs that block the given task */
+  getBlockedBy(taskId: string): Promise<string[]>;
+
+  /** Remove a completed dependency from a task's blocked_by list. Returns true if the task is now fully unblocked. */
+  unblockTask(taskId: string, completedDependencyId: string): Promise<boolean>;
+
+  /** Increment retry count for a failed task and reset status to pending if retries remain. Returns true if retried. */
+  retryTask(taskId: string): Promise<boolean>;
+
+  /** Validate that adding dependencies would not create a cycle in the task DAG. Throws CycleDetectedError if a cycle would result. Uses depth-first traversal from each dependency back through blocked_by chains. */
+  validateDependencies(taskId: string, blockedByIds: string[]): Promise<void>;
+}
+```
+
+### MessageStore
+
+`deleteBefore` returns the count of deleted rows.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface MessageStore {
+  create(msg: Message): Promise<void>;
+  getByChat(chatJID: string, since: Date, limit: number): Promise<Message[]>;
+  getLatest(chatJID: string, n: number): Promise<Message[]>;
+  deleteByChat(chatJID: string): Promise<void>;
+  deleteBefore(before: Date): Promise<number>;
+}
+```
+
+### LogStore
+
+`deleteBefore` returns the count of deleted rows. `create` accepts an array (batch insert).
+
+```typescript
+// src/domain/interfaces.ts
+
+interface LogStore {
+  create(entries: LogEntry[]): Promise<void>;
+  query(opts: LogQueryOpts): Promise<LogEntry[]>;
+  deleteBefore(before: Date): Promise<number>;
+  count(): Promise<number>;
+  getOldest(limit: number): Promise<LogEntry[]>;
+}
+```
+
+### SessionStore
+
+`get` throws `NotFoundError` when the session does not exist.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface SessionStore {
+  get(chatJID: string): Promise<ChatSession>;
+  upsert(session: ChatSession): Promise<void>;
+  delete(chatJID: string): Promise<void>;
+  listAll(): Promise<ChatSession[]>;
+}
+```
+
+### Transactor
+
+Database transaction support. The concrete implementation supplies the real Drizzle transaction object as `TxHandle`. Callers cast `TxHandle` to the actual Drizzle transaction type inside the callback. If the callback throws, the transaction is rolled back and the error propagates.
+
+```typescript
+// src/domain/interfaces.ts
+
+type TxHandle = unknown;
+type TransactionCallback<T = void> = (tx: TxHandle) => Promise<T>;
+
+interface Transactor {
+  withTransaction<T = void>(fn: TransactionCallback<T>): Promise<T>;
+}
+```
+
+---
 
 ## Orchestration
 
-```go
-// internal/orchestrator/interfaces.go
+### HeartbeatMonitor
 
-// Note: Task orchestration is part of GoOrchestrator (see above).
-// GoOrchestrator handles both task dispatch and inter-agent routing.
+Tracks container health via heartbeat messages (30-second intervals, 90-second unhealthy threshold). `getStatus` throws `NotFoundError` if the teamID has never sent a heartbeat. `clearAll` is used during startup recovery.
 
-type EventBus interface {
-    Publish(ctx context.Context, event Event) error
-    Subscribe(ctx context.Context, filter EventFilter) (<-chan Event, func(), error)
+```typescript
+// src/domain/interfaces.ts
+
+interface HeartbeatMonitor {
+  processHeartbeat(teamID: string, agents: AgentHeartbeatStatus[]): void;
+  getStatus(teamID: string): HeartbeatStatus;
+  getAllStatuses(): Record<string, HeartbeatStatus>;
+  setOnUnhealthy(callback: (teamID: string) => void): void;
+  startMonitoring(): void;
+  stopMonitoring(): void;
+  clearAll(): void;
 }
 ```
 
-## Crypto
+### SDKToolHandler
 
-```go
-// internal/crypto/interfaces.go
+Handles SDK custom tool calls forwarded from containers via WebSocket. All tool args and results are validated as structured JSON at the WebSocket boundary. `handleToolCallWithContext` carries team/agent context for authorization.
 
-type KeyManager interface {
-    Encrypt(plaintext string) (string, error)
-    Decrypt(ciphertext string) (string, error)
-    IsUnlocked() bool
-    Unlock(masterKey string) error
+```typescript
+// src/domain/interfaces.ts
 
-    // Resolve a provider's API key (check env var first, then decrypt inline)
-    ResolveAPIKey(apiKeyEnv string, apiKey string) (string, error)
+interface SDKToolHandler {
+  handleToolCall(
+    callID: string,
+    toolName: string,
+    args: Record<string, JsonValue>,
+  ): Promise<JsonValue>;
+  handleToolCallWithContext(
+    teamID: string,
+    callID: string,
+    toolName: string,
+    agentAID: string,
+    args: Record<string, JsonValue>,
+  ): Promise<JsonValue>;
 }
 ```
 
-## Mock Generation
+### ToolRegistry
 
-All interfaces mocked via mockery:
-```bash
-# generate all mocks
-mockery --all --with-expecter --output ./internal/mocks
-```
+Registration side of the tool handler -- accepts named handler functions. Separated from `SDKToolHandler` so registration functions don't depend on the concrete `ToolHandler` class.
 
-Test pattern:
-```go
-func TestGoOrchestrator_DispatchTask(t *testing.T) {
-    mockConfig := mocks.NewMockConfigManager(t)
-    mockRegistry := mocks.NewMockAgentRegistry(t)
-    mockContainer := mocks.NewMockContainerManager(t)
-    mockWS := mocks.NewMockWSHub(t)
-    mockStore := mocks.NewMockTaskStore(t)
-    mockBus := mocks.NewMockEventBus(t)
+```typescript
+// src/domain/interfaces.ts
 
-    orch := orchestrator.New(mockConfig, mockRegistry, mockContainer, mockWS, mockStore, mockBus)
-
-    // Agent-3 dispatches to Team B (Agent-3 leads Team B)
-    mockRegistry.EXPECT().IsAuthorized("agt-003", "agt-004").Return(true)
-    mockRegistry.EXPECT().GetHomeTeam("agt-004").Return("team-b", nil)
-    mockContainer.EXPECT().EnsureRunning(mock.Anything, "team-b").Return(&info, nil)
-    mockWS.EXPECT().SendToContainer(mock.Anything, "team-b-id", mock.Anything).Return(nil)
-
-    err := orch.DispatchTask(ctx, task)
-    assert.NoError(t, err)
+interface ToolRegistry {
+  register(name: string, fn: (args: Record<string, JsonValue>) => Promise<JsonValue>): void;
 }
 ```
+
+### EventBus
+
+Publish/subscribe for system events. `subscribe` and `filteredSubscribe` return a subscription ID string that can be passed to `unsubscribe`. `publish` is synchronous (fire-and-forget dispatch). `close` shuts down all workers and drains pending events.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface EventBus {
+  publish(event: Event): void;
+  subscribe(eventType: EventType, handler: (event: Event) => void): string;
+  filteredSubscribe(
+    eventType: EventType,
+    filter: (event: Event) => boolean,
+    handler: (event: Event) => void,
+  ): string;
+  unsubscribe(id: string): void;
+  close(): void;
+}
+```
+
+### EscalationRouter
+
+Routes escalation messages through the team hierarchy. The `Orchestrator` delegates escalation handling to this interface (composition, not inheritance). `routeEscalation` looks up the org chart to find the supervisor and routes the message up. `routeResponse` routes the resolution back down to the originating team/agent. `getEscalationChain` returns all messages in a chain for debugging and logging.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface EscalationRouter {
+  /** Route an escalation message up the team hierarchy */
+  routeEscalation(msg: EscalationMsg): Promise<void>;
+
+  /** Route an escalation response down to the originating team */
+  routeResponse(msg: EscalationResponseMsg): Promise<void>;
+
+  /** Retrieve the full escalation chain by correlation ID for debugging/logging */
+  getEscalationChain(correlationId: string): Promise<EscalationMsg[]>;
+}
+```
+
+### TeamProvisioner
+
+Handles team lifecycle operations. `createTeam` creates the workspace directory under the parent team (recursively nested) and writes `team.yaml`. `deleteTeam` removes the workspace directory (physical cascade -- child workspaces are removed too). Update values are `Record<string, JsonValue>` -- all must be JSON-serializable.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface TeamProvisioner {
+  createTeam(slug: string, leaderAID: string): Promise<Team>;
+  deleteTeam(slug: string): Promise<void>;
+  getTeam(slug: string): Promise<Team>;
+  listTeams(): Promise<Team[]>;
+  updateTeam(slug: string, updates: Record<string, JsonValue>): Promise<Team>;
+}
+```
+
+### TaskCoordinator
+
+Handles task dispatch, result tracking, cancellation, and dependency resolution. `handleTaskResult` receives both `result` and `errMsg` strings -- exactly one should be non-empty depending on the outcome. `cancelTask` with `cascade: true` recursively cancels all subtasks. `handleTaskCompletion` checks blocked tasks and auto-dispatches any that become fully unblocked.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface TaskCoordinator {
+  dispatchTask(task: Task): Promise<void>;
+  handleTaskResult(taskID: string, result: string, errMsg: string): Promise<void>;
+
+  /** Cancel a specific task and optionally cascade to subtasks. Stops the agent's SDK session without affecting the container. */
+  cancelTask(taskID: string, cascade: boolean): Promise<void>;
+
+  getTaskStatus(taskID: string): Promise<Task>;
+  createSubtasks(parentID: string, prompts: string[], teamSlug: string): Promise<Task[]>;
+
+  /** Called when a task completes. Checks all tasks that depend on it and auto-starts any that become fully unblocked. */
+  handleTaskCompletion(taskID: string): Promise<void>;
+}
+```
+
+### WorkspaceLock
+
+Controls concurrent access to workspace directories. Multiple agents in the same container share a filesystem — without locking, concurrent writes to the same file could corrupt data. Uses `async-mutex` internally. Hot-reload file watchers use a 500ms debounce to avoid race conditions with agent writes.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface WorkspaceLock {
+  /** Acquire an exclusive lock on a workspace subtree. Returns a release function. Throws TimeoutError if the lock cannot be acquired within timeoutMs. */
+  acquire(workspacePath: string, agentAID: string, timeoutMs: number): Promise<() => void>;
+
+  /** Check if a workspace subtree is currently locked. Synchronous (in-memory check). */
+  isLocked(workspacePath: string): boolean;
+}
+```
+
+### RateLimiter
+
+Orchestrator-level behavioral rate limiting to prevent agent loops (see [Decision 69](Architecture-Decisions#decision-69-loop-prevention-via-orchestrator-level-rate-limiting)). Tracks per-agent action rates using in-memory sliding window counters. Also handles provider-level circuit breaking for API 429 responses.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface RateLimiter {
+  /** Check if an action is allowed for the given agent. Returns true if within rate limits. Synchronous (in-memory check). */
+  checkRate(agentAID: string, action: 'create_team' | 'dispatch_task' | 'escalate'): boolean;
+
+  /** Record an action for rate tracking. Synchronous. */
+  recordAction(agentAID: string, action: 'create_team' | 'dispatch_task' | 'escalate'): void;
+
+  /** Handle provider 429 responses. Applies circuit breaker backoff for the given provider. */
+  handleProviderRateLimit(providerName: string, retryAfterMs: number): void;
+
+  /** Check if a provider is currently in backoff. Synchronous. */
+  isProviderBackedOff(providerName: string): boolean;
+}
+```
+
+### TriggerScheduler
+
+See [[Trigger System]] for trigger types, configuration, and behavior.
+
+Manages scheduled triggers (cron, webhooks, event listeners). `start` initializes all configured triggers and `stop` tears them down. `addTrigger` and `removeTrigger` support runtime modifications (e.g., when a team is created or deleted). `listActive` returns current trigger state including next fire time for cron triggers.
+
+```typescript
+// src/domain/interfaces.ts
+
+/** Manages scheduled triggers (cron, webhooks, event listeners). */
+interface TriggerScheduler {
+  /** Start all configured triggers. Called on orchestrator startup. */
+  start(triggers: Trigger[]): Promise<void>;
+  /** Stop all running triggers. Called on orchestrator shutdown. */
+  stop(): Promise<void>;
+  /** Add a trigger at runtime (e.g., from team creation). */
+  addTrigger(trigger: Trigger): Promise<void>;
+  /** Remove a trigger at runtime (e.g., from team deletion). */
+  removeTrigger(name: string): Promise<void>;
+  /** List active triggers with their next fire time. */
+  listActive(): TriggerStatus[];
+}
+
+interface TriggerStatus {
+  name: string;
+  type: Trigger['type'];
+  target_team: string;
+  next_fire?: Date;               // null for event-based triggers
+  last_fired?: Date;
+  fire_count: number;
+}
+```
+
+### MemoryStore
+
+See [[Agent Memory]] for the memory system architecture and lifecycle.
+
+Persists and retrieves agent memory entries in SQLite. Agent memory is scoped per-agent (not per-team) because multiple agents share a team workspace. `softDeleteByAgent` and `softDeleteByTeam` set `deleted_at` rather than removing rows — `purgeDeleted` permanently removes soft-deleted entries after a retention period.
+
+```typescript
+// src/domain/interfaces.ts
+
+/** Persists and retrieves agent memory entries in SQLite. */
+interface MemoryStore {
+  /** Save a memory entry for an agent. */
+  save(entry: MemoryEntry): Promise<void>;
+  /** Search memories by agent, team, or keyword. */
+  search(query: MemoryQuery): Promise<MemoryEntry[]>;
+  /** Get all memories for a specific agent. */
+  getByAgent(agentAID: string): Promise<MemoryEntry[]>;
+  /** Delete memories older than a given date. */
+  deleteBefore(date: Date): Promise<number>;
+  /** Soft-delete all memories for an agent (sets deleted_at). */
+  softDeleteByAgent(agentAID: string): Promise<number>;
+  /** Soft-delete all memories for a team (sets deleted_at). */
+  softDeleteByTeam(teamSlug: string): Promise<number>;
+  /** Purge soft-deleted entries older than retention period. */
+  purgeDeleted(olderThanDays: number): Promise<number>;
+}
+
+interface MemoryEntry {
+  id: number;
+  agent_aid: string;
+  team_slug: string;
+  content: string;
+  memory_type: 'curated' | 'daily';
+  created_at: Date;
+  deleted_at?: Date;
+}
+
+interface MemoryQuery {
+  agent_aid?: string;
+  team_slug?: string;
+  keyword?: string;
+  since?: Date;
+  limit?: number;
+}
+```
+
+### SkillRegistry
+
+See [[Skills]] for the skill system, file format, and registries.
+
+Loads skills from external registries or direct URLs. `install` downloads a skill and copies it into the team's workspace as a local file. `search` queries configured registries for available skills. Skills are Markdown files with YAML frontmatter — no executable code.
+
+```typescript
+// src/domain/interfaces.ts
+
+/** Loads skills from external registries or direct URLs. */
+interface SkillRegistry {
+  /** Install a skill from a registry or direct URL into a team workspace. */
+  install(params: { name?: string; registryUrl?: string; url?: string }, workspacePath: string): Promise<string>;
+  /** Search available skills across configured registries. */
+  search(query: string): Promise<SkillInfo[]>;
+  /** List configured registry URLs. */
+  listRegistries(): string[];
+}
+
+interface SkillInfo {
+  name: string;
+  description: string;
+  registry_url: string;
+  source_url: string;
+}
+```
+
+### ProactiveLoop
+
+See [[Proactive Behavior]] for the proactive check system and PROACTIVE.md format.
+
+Manages per-agent proactive check intervals. Orchestrator-driven: reads PROACTIVE.md and dispatches tasks to agents on their configured interval. `triggerNow` allows manual triggering for debugging. `wasSkipped` checks if the last scheduled check was skipped because the agent was busy.
+
+```typescript
+// src/domain/interfaces.ts
+
+/** Manages per-agent proactive check intervals. Orchestrator-driven: reads PROACTIVE.md
+ *  and dispatches tasks to agents on their configured interval. */
+interface ProactiveLoop {
+  /** Start proactive loops for all agents that have PROACTIVE.md files. */
+  start(agents: Agent[]): Promise<void>;
+  /** Stop all proactive loops. */
+  stop(): Promise<void>;
+  /** Trigger an immediate proactive check for a specific agent. */
+  triggerNow(agentAID: string): Promise<void>;
+  /** Check if an agent's proactive check was skipped (agent busy). */
+  wasSkipped(agentAID: string): boolean;
+}
+```
+
+### HealthManager
+
+Container health monitoring. `getHealthStatus` throws `NotFoundError` if the teamSlug is unknown. `handleUnhealthy` is async (may trigger container restart). `getAllStatuses` is synchronous (in-memory snapshot).
+
+```typescript
+// src/domain/interfaces.ts
+
+interface HealthManager {
+  getHealthStatus(teamSlug: string): HeartbeatStatus;
+  handleUnhealthy(teamID: string): Promise<void>;
+  getAllStatuses(): Record<string, HeartbeatStatus>;
+}
+```
+
+### Orchestrator
+
+The composite orchestrator interface combining `TeamProvisioner`, `TaskCoordinator`, and `HealthManager`. The same interface runs in every container. The root implementation additionally manages DB, channels, and web portal. Non-root implementations forward events and logs to root via WebSocket. `start` begins the orchestrator's background loops. `stop` gracefully shuts down all background loops.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface Orchestrator extends TeamProvisioner, TaskCoordinator, HealthManager {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}
+```
+
+---
+
+## Security / Crypto
+
+### KeyManager
+
+Handles API key encryption and decryption (AES-256-GCM). `encrypt` and `decrypt` throw `EncryptionLockedError` when the key manager is locked. `unlock` throws if the master key is incorrect. `isLocked` and `lock` are synchronous.
+
+```typescript
+// src/domain/interfaces.ts
+
+interface KeyManager {
+  encrypt(plaintext: string): Promise<string>;
+  decrypt(ciphertext: string): Promise<string>;
+  isLocked(): boolean;
+  unlock(masterKey: string): Promise<void>;
+  lock(): void;
+}
+```
+
+---
+
+## Test Pattern
+
+All interfaces use manual test doubles (no mocking library). Tests construct stub implementations that satisfy the interface contract:
+
+```typescript
+// Example test double pattern
+import type { TaskStore } from '../domain/interfaces.js';
+
+class StubTaskStore implements TaskStore {
+  private tasks = new Map<string, Task>();
+
+  async create(task: Task): Promise<void> {
+    this.tasks.set(task.id, task);
+  }
+
+  async get(id: string): Promise<Task> {
+    const task = this.tasks.get(id);
+    if (!task) throw new NotFoundError('task', id);
+    return task;
+  }
+
+  // ... remaining methods
+}
+```
+
+This approach validates real logic rather than mocked behavior, and the TypeScript compiler enforces that every stub satisfies the full interface contract.

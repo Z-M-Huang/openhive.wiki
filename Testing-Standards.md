@@ -2,170 +2,426 @@
 
 ## Principles
 
-1. **Interface-first development** — every external dependency and cross-package boundary sits behind an interface. Tests use mocks, not real implementations.
-2. **95% minimum unit test coverage** per package (Go and TypeScript). Measured per package, not as a project-wide average.
-3. **Phase gate tests** — each development phase ends with an integration test proving the phase works end-to-end with all prior phases.
-4. **No testing debt** — a phase is not complete until its tests pass. Do not move to the next phase with failing or missing tests.
-5. **Test real logic, not mocks** — tests must validate actual behavior. A test that only verifies a mock was called correctly is a tautological test and has no value.
+1. **Interface-first development** -- every external dependency and cross-package boundary sits behind an interface. Tests use manual mock objects implementing the interface, not real implementations.
+2. **Tiered coverage** -- 95% minimum for core domain code, 80% minimum for API/WS handlers and web portal. Measured per file, not as a project-wide average.
+3. **Phase gate tests** -- each development phase ends with an integration test proving the phase works end-to-end with all prior phases.
+4. **No testing debt** -- a phase is not complete until its tests pass. Do not move to the next phase with failing or missing tests.
+5. **Test real logic, not mocks** -- tests must validate actual behavior. A test that only verifies a mock was called correctly is a tautological test and has no value.
 
 ## Coverage Requirements
 
+Core domain code (orchestrator, executor, stores) contains the business logic and must meet 95%. API/WS handlers and web portal are structural routing/rendering code where 80% is sufficient.
+
 | Layer | Tool | Minimum | Measured By |
 |-------|------|---------|-------------|
-| Go backend | `go test -coverprofile` | 95% per package | `go tool cover` |
-| Node.js agent-runner | vitest | 95% per file | `vitest --coverage` |
-| React web portal | vitest + React Testing Library | 95% per file | `vitest --coverage` |
+| Core domain (`src/domain/`, `src/orchestrator/`, `src/executor/`, `src/store/`) | vitest + v8 | 95% per file | `npx vitest run --coverage` |
+| API/WS handlers (`src/api/`, `src/ws/`) | vitest + v8 | 80% per file | `npx vitest run --coverage` |
+| React web portal (`web/`) | vitest + React Testing Library | 80% per file | `npx vitest run --coverage` |
 | Web portal E2E | Playwright | All critical user flows | Pass/fail |
+
+### vitest.config.ts (backend)
+
+```typescript
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    environment: "node",
+    testTimeout: 15000,
+    hookTimeout: 15000,
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "json", "html"],
+      thresholds: {
+        // Default: 80% for API/WS handlers
+        lines: 80,
+        functions: 80,
+        branches: 80,
+        statements: 80,
+        perFile: true,
+        // Core domain code: 95%
+        "src/domain/**": {
+          lines: 95,
+          functions: 95,
+          branches: 95,
+          statements: 95,
+        },
+        "src/orchestrator/**": {
+          lines: 95,
+          functions: 95,
+          branches: 95,
+          statements: 95,
+        },
+        "src/executor/**": {
+          lines: 95,
+          functions: 95,
+          branches: 95,
+          statements: 95,
+        },
+        "src/store/**": {
+          lines: 95,
+          functions: 95,
+          branches: 95,
+          statements: 95,
+        },
+      },
+      exclude: [
+        "node_modules/**",
+        "dist/**",
+        "**/*.test.ts",
+        "vitest.config.ts",
+      ],
+    },
+  },
+});
+```
+
+## Test File Naming and Location
+
+Test files are **co-located** next to their source files with the suffix `.test.ts`:
+
+```
+backend/src/
+  api/
+    handlers.ts
+    handlers.test.ts        # Tests for handlers.ts
+    middleware.ts
+    middleware.test.ts
+  store/
+    task-store.ts
+    task-store.test.ts
+  orchestrator/
+    tools-team.ts
+    tools-team.test.ts
+  logging/
+    logger.ts
+    logger.test.ts
+    redaction.ts
+    redaction.test.ts
+```
 
 ## Interface-First Design
 
-Every external dependency and every cross-package boundary must be behind an interface:
-
-```go
-// GOOD: interface at the boundary
-type ContainerRuntime interface {
-    CreateContainer(ctx context.Context, config ContainerConfig) (string, error)
-    StartContainer(ctx context.Context, id string) error
-    // ...
-}
-
-// Implementation
-type DockerRuntime struct {
-    client *docker.Client
-}
-
-// Test
-func TestContainerManager_EnsureRunning(t *testing.T) {
-    mockRuntime := mocks.NewMockContainerRuntime(t)
-    // test with mock — no Docker daemon needed
-}
-```
+Every external dependency and every cross-package boundary must be behind an interface. All interfaces live in `backend/src/domain/interfaces.ts`. Tests create manual mock objects that implement these interfaces using `vi.fn()`:
 
 ```typescript
-// GOOD: interface at the boundary
-interface WSClient {
-  connect(url: string): Promise<void>;
-  send(msg: WSMessage): void;
-  onMessage(handler: (msg: WSMessage) => void): void;
+// --- Interface (domain/interfaces.ts) ---
+export interface ContainerRuntime {
+  createContainer(config: ContainerConfig): Promise<string>;
+  startContainer(containerID: string): Promise<void>;
+  stopContainer(containerID: string, timeoutMs: number): Promise<void>;
+  removeContainer(containerID: string): Promise<void>;
+  inspectContainer(containerID: string): Promise<ContainerInfo>;
+  listContainers(): Promise<ContainerInfo[]>;
 }
 
-// Test
-const mockWS = vi.fn<WSClient>(() => ({
-  connect: vi.fn(),
-  send: vi.fn(),
-  onMessage: vi.fn(),
-}));
-```
-
-**Where to put interfaces:**
-- Go: `internal/<package>/interfaces.go` — all interfaces for a package in one file
-- TypeScript: `agent-runner/src/types.ts` or co-located `*.types.ts`
-
-**Mock generation:**
-- Go: `mockery --all --with-expecter --output ./internal/mocks`
-- TypeScript: vitest `vi.fn()` / `vi.mock()`
-
-## Go Testing Patterns
-
-### Table-driven tests
-```go
-func TestValidateTeamConfig(t *testing.T) {
-    tests := []struct {
-        name    string
-        config  TeamConfig
-        wantErr bool
-        errType error
-    }{
-        {"valid config", validConfig(), false, nil},
-        {"empty TID", configWithEmptyTID(), true, &ValidationError{}},
-        {"duplicate AID", configWithDuplicateAID(), true, &ConflictError{}},
-    }
-    for _, tt := range tests {
-        t.Run(tt.name, func(t *testing.T) {
-            err := ValidateTeamConfig(&tt.config)
-            if tt.wantErr {
-                assert.Error(t, err)
-                assert.IsType(t, tt.errType, err)
-            } else {
-                assert.NoError(t, err)
-            }
-        })
-    }
+// --- Mock in test file ---
+function makeMockRuntime(): ContainerRuntime {
+  return {
+    createContainer: vi.fn().mockResolvedValue('container-id'),
+    startContainer: vi.fn().mockResolvedValue(undefined),
+    stopContainer: vi.fn().mockResolvedValue(undefined),
+    removeContainer: vi.fn().mockResolvedValue(undefined),
+    inspectContainer: vi.fn().mockResolvedValue({ id: 'cid', name: 'n', state: 'running' }),
+    listContainers: vi.fn().mockResolvedValue([]),
+  };
 }
 ```
 
-### In-memory SQLite for store tests
-```go
-func setupTestDB(t *testing.T) *gorm.DB {
-    db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-    require.NoError(t, err)
-    require.NoError(t, db.AutoMigrate(&Task{}, &Message{}, &LogEntry{}))
-    t.Cleanup(func() { sqlDB, _ := db.DB(); sqlDB.Close() })
-    return db
-}
-```
+**Where interfaces live:** `backend/src/domain/interfaces.ts` -- all interfaces for the backend in one file.
 
-### Testing HTTP handlers
-```go
-func TestHealthCheck(t *testing.T) {
-    router := setupRouter(deps)
-    req := httptest.NewRequest("GET", "/api/v1/health", nil)
-    rec := httptest.NewRecorder()
-    router.ServeHTTP(rec, req)
-    assert.Equal(t, http.StatusOK, rec.Code)
-}
-```
+**Mock generation:** Manual factory functions using `vi.fn()`. No mock-generation libraries (no mockery, no automock). Every test file defines its own `makeMock*()` helpers.
 
-## TypeScript Testing Patterns
+## Test Patterns
 
-### Agent executor with mocked SDK
+### Manual mock objects implementing interfaces
+
+Factory functions create mock objects with `vi.fn()` on every method. Some mocks carry mutable state to simulate real behavior:
+
 ```typescript
-describe('AgentExecutor', () => {
-  it('should set OAuth token for oauth providers', async () => {
-    const mockQuery = vi.fn().mockResolvedValue({ result: 'done' });
-    const executor = new AgentExecutor(mockQuery);
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { ConfigLoader, OrgChart, EventBus, KeyManager } from '../domain/interfaces.js';
+import type { MasterConfig, Team, Agent } from '../domain/types.js';
+import { NotFoundError } from '../domain/errors.js';
 
-    await executor.execute({
-      providerConfig: { type: 'oauth', oauthToken: 'tok-123' },
-      // ...
+function makeMockConfigLoader(
+  masterCfg: MasterConfig,
+  teams: Record<string, Team> = {},
+): ConfigLoader {
+  const teamStore = { ...teams };
+
+  return {
+    loadMaster: vi.fn().mockImplementation(() => Promise.resolve(masterCfg)),
+    saveMaster: vi.fn().mockImplementation((cfg: MasterConfig) => {
+      Object.assign(masterCfg, cfg);
+      return Promise.resolve();
+    }),
+    getMaster: vi.fn().mockReturnValue(masterCfg),
+    loadProviders: vi.fn().mockResolvedValue({}),
+    saveProviders: vi.fn().mockResolvedValue(undefined),
+    loadTeam: vi.fn().mockImplementation((slug: string) => {
+      const t = teamStore[slug];
+      if (t === undefined) {
+        return Promise.reject(new NotFoundError('team', slug));
+      }
+      return Promise.resolve(t);
+    }),
+    saveTeam: vi.fn().mockImplementation((slug: string, team: Team) => {
+      teamStore[slug] = team;
+      return Promise.resolve();
+    }),
+    createTeamDir: vi.fn().mockResolvedValue(undefined),
+    deleteTeamDir: vi.fn().mockResolvedValue(undefined),
+    listTeams: vi.fn().mockImplementation(() => Promise.resolve(Object.keys(teamStore))),
+    watchMaster: vi.fn().mockResolvedValue(undefined),
+    watchProviders: vi.fn().mockResolvedValue(undefined),
+    watchTeam: vi.fn().mockResolvedValue(undefined),
+    stopWatching: vi.fn(),
+  };
+}
+
+function makeMockEventBus(): EventBus {
+  return {
+    publish: vi.fn(),
+    subscribe: vi.fn().mockReturnValue('sub-id'),
+    filteredSubscribe: vi.fn().mockReturnValue('sub-id'),
+    unsubscribe: vi.fn(),
+    close: vi.fn(),
+  };
+}
+```
+
+### Fastify inject() for HTTP handler tests
+
+Handler tests use `Fastify({ logger: false })` and `app.inject()` to test routes without a running HTTP server:
+
+```typescript
+import Fastify from 'fastify';
+import { healthHandler, unlockHandler } from './handlers.js';
+import type { KeyManager } from '../domain/interfaces.js';
+
+function makeKM(opts?: { unlockErr?: Error | null }): KeyManager {
+  return {
+    unlock: vi.fn().mockResolvedValue(undefined),
+    ...((opts?.unlockErr != null)
+      ? { unlock: vi.fn().mockRejectedValue(opts.unlockErr) }
+      : {}),
+    lock: vi.fn().mockResolvedValue(undefined),
+    rekey: vi.fn().mockResolvedValue(undefined),
+    encrypt: vi.fn().mockResolvedValue(''),
+    decrypt: vi.fn().mockResolvedValue(new Uint8Array()),
+    isUnlocked: vi.fn().mockReturnValue(true),
+  } as unknown as KeyManager;
+}
+
+describe('healthHandler', () => {
+  it('returns ok status with uptime', async () => {
+    const startTime = new Date(Date.now() - 5000);
+    const app = Fastify({ logger: false });
+    app.get('/health', healthHandler(startTime));
+    await app.ready();
+
+    const res = await app.inject({ method: 'GET', url: '/health' });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body) as { data: { status: string } };
+    expect(body.data.status).toBe('ok');
+  });
+});
+
+describe('unlockHandler', () => {
+  it('unlocks key manager with valid key', async () => {
+    const km = makeKM();
+    const app = Fastify({ logger: false });
+    app.post('/unlock', unlockHandler(km));
+    await app.ready();
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/unlock',
+      payload: { master_key: 'correct-key' },
     });
-
-    expect(mockQuery).toHaveBeenCalledWith(
-      expect.objectContaining({
-        env: expect.objectContaining({
-          CLAUDE_CODE_OAUTH_TOKEN: 'tok-123',
-        }),
-      })
-    );
+    expect(res.statusCode).toBe(200);
+    expect(km.unlock).toHaveBeenCalledWith('correct-key');
   });
 });
 ```
 
-### WebSocket client with mock server
-```typescript
-describe('WSClient', () => {
-  let mockServer: MockWSServer;
+### Real SQLite for store tests (in-memory)
 
+Store tests use `newInMemoryDB()` to create a clean, isolated in-memory SQLite database per test. The DB runs migrations on initialization, so tests exercise real SQL:
+
+```typescript
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { newInMemoryDB } from './db.js';
+import { newTaskStore } from './task-store.js';
+import { NotFoundError } from '../domain/errors.js';
+import type { DB } from './db.js';
+import type { TaskStoreImpl } from './task-store.js';
+import type { Task } from '../domain/types.js';
+
+let db: DB;
+let store: TaskStoreImpl;
+
+beforeEach(() => {
+  db = newInMemoryDB();
+  store = newTaskStore(db);
+});
+
+afterEach(() => {
+  db.close();
+});
+
+function makeTask(overrides: Partial<Task> & { id: string }): Task {
+  return {
+    id: overrides.id,
+    team_slug: overrides.team_slug ?? 'test-team',
+    status: overrides.status ?? 'pending',
+    prompt: overrides.prompt ?? 'do the thing',
+    created_at: overrides.created_at ?? new Date(1_000_000),
+    updated_at: overrides.updated_at ?? new Date(1_000_000),
+    completed_at: overrides.completed_at ?? null,
+    parent_id: overrides.parent_id,
+    agent_aid: overrides.agent_aid,
+    jid: overrides.jid,
+    result: overrides.result,
+    error: overrides.error,
+  };
+}
+
+describe('create and get', () => {
+  it('creates a task and retrieves it by ID', async () => {
+    const task = makeTask({ id: 'task-1' });
+    await store.create(task);
+
+    const retrieved = await store.get('task-1');
+    expect(retrieved.id).toBe('task-1');
+    expect(retrieved.team_slug).toBe('test-team');
+    expect(retrieved.status).toBe('pending');
+  });
+});
+
+describe('get -- not found', () => {
+  it('throws NotFoundError when the task does not exist', async () => {
+    await expect(store.get('does-not-exist')).rejects.toThrow(NotFoundError);
+  });
+});
+```
+
+### vi.fn() for function mocks
+
+Use `vi.fn()` for all mock functions. Use `.mockResolvedValue()` for async methods, `.mockReturnValue()` for sync methods, and `.mockImplementation()` when the mock needs logic:
+
+```typescript
+import type { MockedObject } from 'vitest';
+import type { LogStore } from '../domain/interfaces.js';
+
+function makeMockLogStore(): MockedObject<LogStore> {
+  return {
+    create: vi.fn().mockResolvedValue(undefined),
+    query: vi.fn().mockResolvedValue([]),
+    deleteBefore: vi.fn().mockResolvedValue(0),
+    count: vi.fn().mockResolvedValue(0),
+    getOldest: vi.fn().mockResolvedValue([]),
+  };
+}
+```
+
+### vi.mock() for module-level mocks
+
+When a module performs side effects (filesystem, child processes), use `vi.mock()` at the top of the test file. Vitest hoists `vi.mock()` calls above all imports:
+
+```typescript
+// Hoisted -- mock is in place before any imports run
+vi.mock('./orchestrator.js', () => ({
+  scaffoldTeamWorkspace: vi.fn().mockResolvedValue(undefined),
+  validateWorkspacePath: vi.fn().mockImplementation((_runDir: string, slug: string) => {
+    return `/run/openhive/teams/${slug}`;
+  }),
+}));
+
+vi.mock('node:fs/promises', () => ({
+  mkdir: vi.fn().mockResolvedValue(undefined),
+  writeFile: vi.fn().mockResolvedValue(undefined),
+  rm: vi.fn().mockResolvedValue(undefined),
+  unlink: vi.fn().mockResolvedValue(undefined),
+}));
+
+// Imports AFTER vi.mock() declarations
+import { scaffoldTeamWorkspace } from './orchestrator.js';
+import { mkdir as fsMkdir, writeFile as fsWriteFile } from 'node:fs/promises';
+```
+
+### beforeEach / afterEach patterns
+
+Use `beforeEach` to set up clean state. Use `afterEach` for cleanup (timers, DB connections). For fake timers:
+
+```typescript
+describe('DBLogger -- batch flush after 100ms timer', () => {
   beforeEach(() => {
-    mockServer = new MockWSServer();
+    vi.useFakeTimers();
   });
 
   afterEach(() => {
-    mockServer.close();
+    vi.useRealTimers();
   });
 
-  it('should reconnect on disconnect', async () => {
-    const client = new WSClient(mockServer.url);
-    await client.connect();
-    mockServer.disconnect();
-    await vi.waitFor(() => expect(client.isConnected()).toBe(true));
+  it('flushes entries after 100ms interval', async () => {
+    const store = makeMockLogStore();
+    const logger = new DBLogger(store, 'debug');
+
+    logger.log(makeEntry({ message: 'first' }));
+    vi.advanceTimersByTime(150);
+    await flushPromises();
+
+    expect(store.create).toHaveBeenCalledTimes(1);
+    await logger.stop();
   });
 });
 ```
+
+### Helper functions for test data
+
+Tests define `make*()` factory functions to build minimal valid domain objects with sensible defaults and optional overrides:
+
+```typescript
+function makeEntry(overrides: Partial<LogEntry> = {}): LogEntry {
+  return {
+    id: 0,
+    level: 'info',
+    component: 'test',
+    action: 'test.action',
+    message: 'hello',
+    created_at: new Date(0),
+    ...overrides,
+  };
+}
+```
+
+## Running Tests
+
+```bash
+# Run all tests across all packages (from repo root)
+bun run test
+
+# Run tests for a single package (from within the package directory)
+npx vitest run
+
+# Run tests with coverage
+bun run test:coverage
+
+# Run a specific test file
+npx vitest run src/store/task-store.test.ts
+
+# Run tests matching a pattern
+npx vitest run -t "creates a task"
+```
+
+**Important:** Use `npx vitest run`, not `bun test`. The vitest runner handles TypeScript compilation, module mocking, and coverage collection.
 
 ## React Testing Patterns
 
 ### Component tests with React Testing Library
+
 ```typescript
 describe('LogViewer', () => {
   it('should filter logs by level', async () => {
@@ -176,12 +432,13 @@ describe('LogViewer', () => {
     await user.click(screen.getByRole('combobox', { name: /level/i }));
     await user.click(screen.getByRole('option', { name: /error/i }));
 
-    expect(screen.getAllByRole('row')).toHaveLength(2); // only error rows
+    expect(screen.getAllByRole('row')).toHaveLength(2);
   });
 });
 ```
 
 ### Playwright E2E tests (web portal)
+
 ```typescript
 test('navigate to teams page and see org chart', async ({ page }) => {
   await page.goto('/');
@@ -193,28 +450,27 @@ test('navigate to teams page and see org chart', async ({ page }) => {
 
 ## Phase Gate Tests
 
-Each phase must have an integration test that proves the entire phase works end-to-end with all prior phases. Phase gates are the minimum bar — they don't replace unit tests.
+Each phase must have an integration test that proves the entire phase works end-to-end with all prior phases. Phase gates are the minimum bar -- they do not replace unit tests.
 
 | Phase | Gate Test | What It Proves |
 |-------|-----------|---------------|
-| 1: Foundation | Load openhive.yaml + providers.yaml → validate → write log to DB → read back → API health check returns 200 | Config, DB, API, logging all wired together |
-| 2: Channels | Mock channel adapter → receive message → router stores in DB → cursor advances → response sent back | Channel → router → store pipeline works |
-| 3: Containers | Start Docker container → WebSocket connects with auth → container_init sent → heartbeat received → shutdown signal → container stops | Full container lifecycle via WebSocket |
-| 4: Orchestration | Mock message → assistant creates team (two-step) → dispatches task → container receives → result returned → stored in DB | End-to-end task flow through both orchestration layers |
-| 5: Web Portal | Playwright: login → dashboard shows stats → navigate to teams → see org chart → navigate to logs → filter works → navigate to settings | All UI pages render with real API data |
-| 6: Distribution | `docker compose up` → health check passes → SPA loads → create team via mock channel → verify in web portal | Full deployment works |
+| 1: Foundation | Load openhive.yaml + providers.yaml, validate, write log to DB, read back, API health check returns 200 | Config, DB, API, logging all wired together |
+| 2: Channels | Mock channel adapter, receive message, router stores in DB, cursor advances, response sent back | Channel -> router -> store pipeline works |
+| 3: Containers | Start Docker container, WebSocket connects with auth, container_init sent, heartbeat received, shutdown signal, container stops | Full container lifecycle via WebSocket |
+| 4: Orchestration | Mock message, assistant creates team (two-step), dispatches task, container receives, result returned, stored in DB | End-to-end task flow through unified orchestrator |
+| 5: Web Portal | Playwright: dashboard shows stats, navigate to teams, see org chart, navigate to logs, filter works, navigate to settings | All UI pages render with real API data |
+| 6: Distribution | `docker compose up`, health check passes, SPA loads, create team via mock channel, verify in web portal | Full deployment works |
 
 Phase gate tests use **real implementations** where possible (real SQLite, real HTTP server, real WebSocket) but **mock external dependencies** (Docker API, Claude Agent SDK, Discord/WhatsApp). The Claude Agent SDK mock returns canned responses.
 
 ## What NOT to Test
 
-- **Don't test mocked behavior** — if your test only verifies that a mock was called, it proves nothing about correctness
-- **Don't test Go stdlib or framework internals** — don't test that `json.Marshal` works
-- **Don't test trivial getters/setters** — if it's a one-line field access, skip it
-- **Don't test generated code** — mockery mocks, protobuf, etc.
-- **Don't test configuration constants** — port numbers, default values (test the validation logic instead)
+- **Don't test mocked behavior** -- if your test only verifies that a mock was called, it proves nothing about correctness
+- **Don't test standard library internals** -- don't test that `JSON.stringify()` works
+- **Don't test trivial getters/setters** -- if it is a one-line field access, skip it
+- **Don't test configuration constants** -- port numbers, default values (test the validation logic instead)
 
 ## Open Questions
 
-- **Container lifecycle in E2E tests:** Do we start/stop real Docker containers in phase gate tests, or mock the Docker API? Real containers are slower but higher confidence. Recommendation: mock in CI, real in local dev with `go test -short` to skip.
+- **Container lifecycle in E2E tests:** Do we start/stop real Docker containers in phase gate tests, or mock the Docker API? Real containers are slower but higher confidence. Recommendation: mock in CI, real in local dev with a `--skip-docker` flag.
 - **Web portal Playwright test data:** Use API fixtures or seed the database directly? Recommendation: seed DB directly for speed, test API separately in backend tests.

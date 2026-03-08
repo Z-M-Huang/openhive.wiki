@@ -19,16 +19,29 @@ Features identified during architecture planning. All are **additive** — they 
 **Why:** Many websites block AI-specific user agents. A headless browser (Playwright/Chromium) renders pages like a real browser, handling JavaScript-heavy sites and basic bot detection. Running it as a shared service avoids bloating every team container with ~400MB of Chromium.
 
 **Architecture:**
-```
-Team Container                    Browser Service Container
-  Agent SDK                         (openhive-browser)
-    ↓ MCP call                      ┌──────────────────┐
-    ↓                               │  MCP Server      │
-  Container Orch ──── network ────► │  (stdio bridge)  │
-    (MCP client)                    │       ↓          │
-                                    │  Playwright      │
-                                    │  (Chromium)      │
-                                    └──────────────────┘
+
+```mermaid
+graph LR
+    SDK["Agent SDK"]
+    MCP["MCP Call"]
+    Orch["Container\nOrchestrator"]
+    Net["Docker Network"]
+    Server["MCP Server"]
+    PW["Playwright"]
+    Chrome["Chromium"]
+    Web["Web"]
+
+    subgraph Team Container
+        SDK --> MCP --> Orch
+    end
+
+    Orch -->|network| Net
+
+    subgraph Browser Service Container
+        Net --> Server --> PW --> Chrome
+    end
+
+    Chrome --> Web
 ```
 
 **Impact on current design:** None. New container, new MCP server config pattern (network-routed instead of local process). Existing WebSocket protocol, team config, and container management unchanged.
@@ -40,49 +53,15 @@ Team Container                    Browser Service Container
 
 ---
 
-## Trigger System (Cron + Webhooks + Events)
+## ~~Trigger System (Cron + Webhooks + Events)~~
 
-**Status:** Decided (approach), Conceptual (detailed config)
-**Decision:** Triggers are "task sources" alongside user messages. They plug into the existing dispatch pipeline — a trigger creates a Task and dispatches it normally.
+**Status:** Promoted to Core Architecture (Decision 76)
 
-**Why:** Transforms OpenHive from reactive ("user asks → agents work") to proactive ("events happen → agents respond autonomously"). Critical for business automation.
-
-**Trigger types:**
-
-| Type | Source | Example |
-|------|--------|---------|
-| Cron | Time-based schedule | "Every Monday 9am, summarize metrics" |
-| Webhook | External HTTP POST | GitHub PR opened → code review team |
-| Channel event | Message pattern in a channel | New #support message → support team |
-| Task completion | Another task finishes | Task A done → start Task B |
-
-**Proposed config:**
-```yaml
-# in openhive.yaml (global triggers) or team.yaml (team-scoped)
-triggers:
-  - name: "weekly-report"
-    type: "cron"
-    schedule: "0 9 * * MON"
-    target_team: "analytics-team"
-    task:
-      title: "Weekly metrics summary"
-      prompt: "Summarize last week's key metrics..."
-
-  - name: "pr-review"
-    type: "webhook"
-    path: "/hooks/github-pr"
-    target_team: "code-review-team"
-    task:
-      title: "Review PR"
-      prompt: "Review the following pull request: {{payload}}"
-```
-
-**Impact on current design:** None. New Go components (cron scheduler goroutine, webhook HTTP handler). Feeds into existing `GoOrchestrator.DispatchTask()`. No WebSocket, container, or protocol changes.
-
-**Go implementation approach:**
-- Cron: `github.com/robfig/cron/v3` — well-established, cron expression support
-- Webhooks: new route group under `/api/v1/hooks/` in existing REST API
-- Task completion triggers: EventBus subscriber that watches for `task.completed` events
+The Trigger System has been promoted from a future feature to a core architectural component. See:
+- [[Trigger System]]
+- [[Configuration Schemas#trigger-configuration-examples]]
+- [[Core Interfaces#triggerscheduler]]
+- [[Architecture Decisions#decision-76-trigger-system-promoted-to-core-architecture]]
 
 ---
 
@@ -141,8 +120,8 @@ Team A (inherits root, may have rule overrides)
 
 **Impact on current design:** Minimal. Requires:
 - `policies` and `policy_rules` sections in config schemas (can be added as empty/optional)
-- Policy resolution logic in Go ConfigManager
-- Enforcement checks before task dispatch in GoOrchestrator
+- Policy resolution logic in ConfigManager
+- Enforcement checks before task dispatch in Orchestrator
 - No WebSocket, container, or protocol changes
 
 **Open questions:**
@@ -157,21 +136,21 @@ Team A (inherits root, may have rule overrides)
 **Status:** Conceptual
 **Why:** Human-in-the-loop for high-stakes actions. Agents propose, user approves, agents execute.
 
-**Concept:** When a task exceeds a policy threshold (e.g., cost > $10, or task involves "deploy" or "send email"), the Go orchestrator pauses execution and sends an approval request to the user via their messaging channel.
+**Concept:** When a task exceeds a policy threshold (e.g., cost > $10, or task involves "deploy" or "send email"), the backend orchestrator pauses execution and sends an approval request to the user via their messaging channel.
 
 **Flow:**
 ```
-Agent completes work → task_result to Go
+Agent completes work → task_result to backend
   ↓
-Go checks policies → approval required
+Backend checks policies → approval required
   ↓
-Go sends approval request to user via channel
+Backend sends approval request to user via channel
   (e.g., Discord message: "Backend Team wants to deploy v2.1. Approve? [Yes/No]")
   ↓
-User responds → Go resumes or cancels task
+User responds → backend resumes or cancels task
 ```
 
-**Impact:** New WebSocket message type (`approval_request` / `approval_response`). New state in task lifecycle (`awaiting_approval`). Policy enforcement in GoOrchestrator.
+**Impact:** New WebSocket message type (`approval_request` / `approval_response`). New state in task lifecycle (`awaiting_approval`). Policy enforcement in Orchestrator.
 
 ---
 
@@ -187,7 +166,7 @@ User responds → Go resumes or cancels task
 - Container unhealthy
 - Approval needed (see above)
 
-**Impact:** Go backend sends messages via existing channel adapters. Notification preferences in config. No protocol changes.
+**Impact:** Backend sends messages via existing channel adapters. Notification preferences in config. No protocol changes.
 
 ---
 
@@ -207,7 +186,7 @@ User responds → Go resumes or cancels task
 **Status:** Conceptual
 **Why:** Business needs visibility into what teams accomplished, costs, performance.
 
-**Concept:** Periodic reports generated by querying TaskStore and LogStore. Could be: (a) a built-in Go report generator, (b) a dedicated "reporting team" that queries the database, or (c) web portal dashboards.
+**Concept:** Periodic reports generated by querying TaskStore and LogStore. Could be: (a) a built-in backend report generator, (b) a dedicated "reporting team" that queries the database, or (c) web portal dashboards.
 
 **Impact:** Read-only queries on existing data stores. Web portal UI additions. No protocol changes.
 
@@ -218,7 +197,7 @@ User responds → Go resumes or cancels task
 **Status:** Conceptual
 **Why:** Some tasks are urgent, some are background. When teams are busy, high-priority tasks should preempt.
 
-**Impact:** Priority field on Task model (already has `Priority int` in schema). Queue ordering in GoOrchestrator. No protocol changes.
+**Impact:** Priority field on Task model (already has `priority` in schema). Queue ordering in Orchestrator. No protocol changes.
 
 ---
 
@@ -227,9 +206,52 @@ User responds → Go resumes or cancels task
 **Status:** Conceptual
 **Why:** Prevent runaway costs from misconfigured or stuck agents.
 
-**Concept:** Part of the policy inheritance system. Enforced in Go orchestrator before forwarding API calls (or tracked via cost estimation per task dispatch).
+**Concept:** Part of the policy inheritance system. Enforced in the backend orchestrator before forwarding API calls (or tracked via cost estimation per task dispatch).
 
-**Impact:** Integrated with policy system. Counter tracking in Go. No protocol changes.
+**Impact:** Integrated with policy system. Counter tracking in backend. No protocol changes.
+
+---
+
+## Container Resource Limits
+
+**Status:** Conceptual
+**Why:** Prevent a single team container from exhausting host resources (memory, CPU). Important for stability when multiple teams run concurrently on the same host.
+
+**Concept:**
+```yaml
+# in openhive.yaml — default resource limits for all team containers
+container_defaults:
+  resources:
+    memory: "512m"
+    cpus: "1.0"
+    pids_limit: 100
+
+# in team.yaml — per-team override (can narrow, not widen, unless allowed)
+resources:
+  memory: "2g"
+  cpus: "2.0"
+```
+
+Mapped to Docker `--memory`, `--cpus`, `--pids-limit` flags in `ContainerRuntime.createContainer()`. OOM-killed containers are detected via Docker events and reported as container failure (existing health monitoring handles recovery).
+
+**Impact:** Extension to `ContainerConfig` type and `ContainerRuntime` implementation. New fields in `openhive.yaml` (`container_defaults`) and `team.yaml` (`resources`). No protocol changes.
+
+**Open questions:**
+- Should resource limits be part of the policy inheritance system?
+- What's the default behavior when a container is OOM-killed — automatic restart or escalate to user?
+
+---
+
+## SDK Session Persistence
+
+**Status:** Conceptual
+**Why:** If a container restarts mid-task, can the agent resume its Claude Agent SDK session or must it restart from scratch? Currently, a container restart means all in-flight agent work is lost and tasks are reset to `pending`.
+
+**Concept:** Persist SDK session IDs in SQLite (via `SessionStore`). On container restart, pass previous session ID to the SDK for resume attempt. Falls back to a fresh session if resume fails. This would allow agents to pick up where they left off after transient container failures.
+
+**Dependencies:** Requires Claude Agent SDK to support session resume (SDK v0.2 capabilities need validation via spike).
+
+**Impact:** New field in `SessionStore` (`sdk_session_id`), extension to `container_init` message (optional `resume_sessions` field). Minor protocol addition. No changes to orchestrator, task DAG, or WebSocket hub.
 
 ---
 
@@ -237,25 +259,39 @@ User responds → Go resumes or cancels task
 
 Every feature above is **additive** to the current foundation:
 
-```
-Current Foundation (stable, no changes needed):
-├── Two-layer orchestration (Go + Container)     ← untouched
-├── WebSocket protocol                           ← untouched (minor additions only)
-├── Container isolation (Docker)                 ← untouched
-├── Team hierarchy (TIDs, AIDs, parent/child)    ← untouched
-├── Config schemas (YAML)                        ← extended (new optional sections)
-├── Task DAG                                     ← untouched (new fields only)
-├── Heartbeat / monitoring                       ← untouched
-├── Channel adapters                             ← untouched (reused for notifications)
-└── GORM / SQLite stores                         ← untouched (new queries only)
+The diagram below shows how the stable foundation components support all planned new features without restructuring:
 
-New Components (all additive):
-├── Browser service container                    ← new container, MCP bridge
-├── Trigger scheduler                            ← new Go goroutine
-├── Webhook handler                              ← new HTTP routes
-├── Policy resolver                              ← new Go service
-├── Policy enforcer                              ← checks in GoOrchestrator
-├── Approval flow                                ← new task state + channel messages
-├── Notification dispatcher                      ← uses existing channel adapters
-└── Template loader                              ← new SDK tool + config copy
+```mermaid
+graph TB
+    subgraph foundation["Current Foundation (stable, no changes needed)"]
+        Orch["Unified Orchestrator\n← untouched"]
+        WS["WebSocket Protocol\n← untouched"]
+        Docker["Container Isolation\n(Docker) ← untouched"]
+        Hierarchy["Team Hierarchy\n(TIDs/AIDs) ← untouched"]
+        Config["Config Schemas\n(YAML) ← extended"]
+        DAG["Task DAG\n← untouched"]
+        HB["Heartbeat /\nMonitoring ← untouched"]
+        Channels["Channel Adapters\n← untouched"]
+        DB["Drizzle ORM /\nSQLite ← untouched"]
+    end
+
+    subgraph new["New Components (all additive)"]
+        Browser["Browser Service"]
+        PolicyR["Policy Resolver"]
+        PolicyE["Policy Enforcer"]
+        Approval["Approval Flow"]
+        Notify["Notification\nDispatcher"]
+        Template["Template Loader"]
+        ResLimits["Resource Limits"]
+        SessResume["Session Resume"]
+    end
+
+    Browser -->|"MCP bridge"| Docker
+    PolicyR -->|"reads"| Config
+    PolicyE -->|"checks in"| Orch
+    Approval -->|"new task state"| Channels
+    Notify -->|"reuses"| Channels
+    Template -->|"SDK tool"| Config
+    ResLimits -->|"Docker flags"| Docker
+    SessResume -->|"persists to"| DB
 ```
