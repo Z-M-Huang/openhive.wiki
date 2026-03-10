@@ -129,7 +129,7 @@ Part of the agent memory system's two-tier storage. The SQLite `agent_memories` 
 
 ## Task Dependency System
 
-The `blocked_by` column stores a JSON array of task IDs that must complete before the blocked task can transition to `assigned`. When a task completes, the orchestrator:
+The `blocked_by` column stores a JSON array of task IDs that must complete before the blocked task can transition to `running`. When a task completes, the orchestrator:
 
 1. Queries all tasks that reference the completed task ID in their `blocked_by` field
 2. Removes the completed task ID from each dependent's `blocked_by` list
@@ -141,31 +141,33 @@ This enables DAG execution: "Task C blocked by A,B" will only start after both A
 
 ## Task Status Enum
 
-Canonical task states: `pending -> assigned -> running -> completed | failed | cancelled`.
+Canonical task states: `pending -> running -> completed | failed | cancelled | escalated`.
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending
-    pending --> assigned : Orchestrator assigns agent
+    pending --> running : Orchestrator dispatches to agent
     pending --> cancelled : Parent cancels
-    assigned --> running : Agent begins execution
-    assigned --> cancelled : Parent cancels
+    pending --> escalated : All blockers terminal (auto-escalate)
     running --> completed : Success
     running --> failed : Agent error or crash
     running --> cancelled : Parent cancels
+    running --> escalated : Agent requests escalation
     failed --> pending : Retry (if retries remaining)
+    failed --> escalated : No retries remaining, escalate to lead
+    escalated --> pending : Lead resolves and re-queues
     completed --> [*]
     cancelled --> [*]
 ```
 
 | Status | Description | Allowed Transitions |
 |--------|-------------|---------------------|
-| pending | Task created, awaiting agent assignment | assigned, cancelled |
-| assigned | Agent assigned, awaiting execution start | running, cancelled |
-| running | Agent actively working on the task | completed, failed, cancelled |
+| pending | Task created, awaiting dispatch | running, cancelled, escalated |
+| running | Agent actively working on the task | completed, failed, cancelled, escalated |
 | completed | Task finished successfully (terminal) | _(terminal)_ |
-| failed | Task failed with error | pending (retry, if retries remaining) |
+| failed | Task failed with error | pending (retry), escalated |
 | cancelled | Task cancelled by parent (terminal) | _(terminal)_ |
+| escalated | Task escalated to team lead for resolution | pending (lead re-queues) |
 
 ### State Transition Matrix
 
@@ -173,14 +175,16 @@ All valid task state transitions:
 
 | From | To | Trigger |
 |------|----|---------|
-| pending | assigned | Orchestrator assigns agent |
+| pending | running | Orchestrator dispatches to agent |
 | pending | cancelled | Parent cancels |
-| assigned | running | Agent begins execution |
-| assigned | cancelled | Parent cancels |
+| pending | escalated | All blockers reached terminal failed/cancelled state |
 | running | completed | Agent finishes successfully |
 | running | failed | Agent error or crash |
 | running | cancelled | Parent cancels |
+| running | escalated | Agent explicitly requests escalation |
 | failed | pending | Retry (if retries_remaining > 0) |
+| failed | escalated | No retries remaining, auto-escalate to team lead |
+| escalated | pending | Lead resolves the escalation and re-queues the task |
 
 > **Recovery:** The `failed -> pending` transition is the only recovery path. Tasks track `retry_count` and `max_retries` (default: 0). When `retry_count >= max_retries`, the task remains in `failed` as a terminal state. Automatic retry is opt-in per task dispatch.
 
@@ -268,7 +272,7 @@ Team lead evaluates and decides:
 
 1. Root loads config files (`openhive.yaml`, `providers.yaml`)
 2. Rebuilds org chart from config + workspace `team.yaml` files
-3. Reconciles task states: `running`/`assigned` -> `pending` (agents may have lost progress)
+3. Reconciles task states: `running` -> `pending` (agents may have lost progress)
 4. Accepts container reconnections (containers use exponential backoff with jitter)
 5. Issues fresh WS auth tokens (old tokens invalidated)
 6. Replays completed-but-undelivered task results to reconnecting containers

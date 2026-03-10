@@ -305,7 +305,7 @@ Built-in tools are exposed via an **in-process MCP server** (`openhive-tools`) c
 
 ## Built-in Tools
 
-The system provides 28 built-in tools via an in-process MCP server (`openhive-tools`), organized into 6 categories: Admin (6), Team (7), Task (6), Status (3), Skills (4), Memory (2).
+The system provides 26 built-in tools via an in-process MCP server (`openhive-tools`), organized into 6 categories: Admin (6), Team (7), Task (6), Status (3), Skills (2), Memory (2).
 
 See [[Built-in Tools]] for the full tool catalog, schemas, and role-based access.
 
@@ -502,8 +502,8 @@ The orchestrator (infrastructure code, not an agent) monitors behavioral pattern
 | Loop Type | Detection | Response |
 |-----------|-----------|----------|
 | Retry loop | `max_retries` per task exceeded | Task fails terminal, escalated to lead |
-| Team spawn loop | `create_team` calls per agent exceed `max_team_creates_per_minute` (default 5) | Action rejected with `RATE_LIMIT_EXCEEDED` error |
-| Task flood | `dispatch_task` calls per agent exceed `max_task_dispatches_per_minute` (default 30) | Action rejected with `RATE_LIMIT_EXCEEDED` error |
+| Team spawn loop | `create_team` calls per agent exceed `max_team_creates_per_minute` (default 5) | Action rejected with `RATE_LIMITED` error |
+| Task flood | `dispatch_task` calls per agent exceed `max_task_dispatches_per_minute` (default 30) | Action rejected with `RATE_LIMITED` error |
 | Circular escalation | Same correlation ID exceeds `max_escalation_hops` (default 10) | Cycle broken, escalated directly to user |
 | Stuck agent | Heartbeat shows same task beyond agent timeout | SDK instance killed (SIGTERM → SIGKILL) |
 
@@ -563,7 +563,7 @@ openhive/
 |   +-- CLAUDE.md                    # Main assistant system prompt and skill index
 |   +-- .claude/
 |   |   +-- settings.json           # Allowed tools config
-|   |   +-- skills/                 # 28 built-in SKILL.md files (copied into team workspaces)
+|   |   +-- skills/                 # 26 built-in SKILL.md files (copied into team workspaces)
 |   |       +-- create-team/
 |   |       |   +-- SKILL.md
 |   |       +-- dispatch-task/

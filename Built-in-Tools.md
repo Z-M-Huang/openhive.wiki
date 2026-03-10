@@ -2,7 +2,7 @@
 
 ## Overview
 
-Agents access 28 built-in management tools via an in-process [[Glossary#mcp]] server (`openhive-tools`) created by the Claude Agent SDK's `createSdkMcpServer()`. This server runs in the same Node.js process as the agent -- no separate process or subprocess overhead.
+Agents access 26 built-in management tools via an in-process [[Glossary#mcp]] server (`openhive-tools`) created by the Claude Agent SDK's `createSdkMcpServer()`. This server runs in the same Node.js process as the agent -- no separate process or subprocess overhead.
 
 When an agent calls a tool, the in-process MCP server forwards it through the [[Glossary#mcpbridge]], which sends a `tool_call` message over the single WebSocket connection to root's backend handler ([[Core Interfaces#sdktoolhandler]]), which performs the actual work (creating directories, writing configs, provisioning containers, etc.) and returns the result.
 
@@ -20,9 +20,9 @@ Each built-in tool is also documented as a [[Glossary#skillmd]] file in `main-as
 | Team Management | 7 | `create_team`, `create_agent`, `delete_team`, `delete_agent`, `list_teams`, `get_team`, `update_team` |
 | Task Management | 6 | `dispatch_task`, `dispatch_task_and_wait`, `dispatch_subtask`, `get_task_status`, `cancel_task`, `list_tasks` |
 | Status & Coordination | 3 | `get_member_status`, `escalate`, `consolidate_results` |
-| Skill Management | 4 | `create_skill`, `load_skill`, `refine_skill`, `install_skill` |
+| Skill Management | 2 | `create_skill`, `load_skill` |
 | Memory | 2 | `save_memory`, `recall_memory` |
-| **Total** | **28** | |
+| **Total** | **26** | |
 
 ---
 
@@ -31,17 +31,17 @@ Each built-in tool is also documented as a [[Glossary#skillmd]] file in `main-as
 | Tool | Description | Key Args | Return | Timeout |
 |------|-------------|----------|--------|---------|
 | `get_config` | Get the current system configuration | -- | System config object | 10s |
-| `update_config` | Update a configuration value | `path`, `value` | Updated config | 60s |
+| `update_config` | Update a configuration value | `section`, `field`, `value` | Updated config | 60s |
 | `get_system_status` | Get current system status including connected teams and agents | -- | Teams, agents, health | 10s |
 | `list_channels` | List all messaging channels and their status | -- | Channel list + status | 10s |
-| `enable_channel` | Enable a messaging channel | `channel_name` | Success confirmation | 60s |
-| `disable_channel` | Disable a messaging channel | `channel_name` | Success confirmation | 60s |
+| `enable_channel` | Enable a messaging channel | `channel` | Success confirmation | 60s |
+| `disable_channel` | Disable a messaging channel | `channel` | Success confirmation | 60s |
 
 ## Team Management Tools (7)
 
 | Tool | Description | Key Args | Return | Timeout |
 |------|-------------|----------|--------|---------|
-| `create_team` | Create a new team. Blocking -- waits until team is fully staffed. | `slug`, `leader_aid`, `purpose` | Team slug, members, status | 60s |
+| `create_team` | Create a new team. Blocking -- waits until team is fully staffed. | `slug`, `leader_aid`, `purpose` | Team slug, members, status | 120s |
 | `create_agent` | Create a new agent in a team | `name`, `description`, `team_slug` | Agent AID | 60s |
 | `delete_team` | Delete a team and its configuration | `slug` | Success confirmation | 60s |
 | `delete_agent` | Delete an agent from a team | `aid` | Success confirmation | 60s |
@@ -55,9 +55,9 @@ Each built-in tool is also documented as a [[Glossary#skillmd]] file in `main-as
 
 | Tool | Description | Key Args | Return | Timeout |
 |------|-------------|----------|--------|---------|
-| `dispatch_task` | Dispatch a task to an agent (top-level task creation) | `agent_aid`, `prompt` | Task ID | 60s |
-| `dispatch_task_and_wait` | Dispatch a task and block until completion | `agent_aid`, `prompt` | Task result | 5m |
-| `dispatch_subtask` | Dispatch a subtask linked to a parent task | `parent_task_id`, `agent_aid`, `prompt` | Subtask ID | 60s |
+| `dispatch_task` | Dispatch a task to an agent (top-level task creation) | `agent_aid`, `prompt`, `blocked_by` (opt), `priority` (opt), `max_retries` (opt) | Task ID | 60s |
+| `dispatch_task_and_wait` | Dispatch a task and block until completion | `agent_aid`, `prompt`, `blocked_by` (opt), `priority` (opt), `max_retries` (opt) | Task result | 5m |
+| `dispatch_subtask` | Dispatch a subtask linked to a parent task | `agent_aid`, `prompt`, `parent_task_id` (opt), `blocked_by` (opt), `priority` (opt), `max_retries` (opt) | Subtask ID | 60s |
 | `get_task_status` | Get the current status of a task | `task_id` | Task status object | 10s |
 | `cancel_task` | Cancel a pending or running task | `task_id` | Success confirmation | 60s |
 | `list_tasks` | List tasks filtered by team or status | `team_slug`, `status` | Task list | 10s |
@@ -68,23 +68,21 @@ Each built-in tool is also documented as a [[Glossary#skillmd]] file in `main-as
 |------|-------------|----------|--------|---------|
 | `get_member_status` | Get the status of an agent or team member | `aid` | Agent status detail | 10s |
 | `escalate` | Escalate a task to a supervisor | `task_id`, `reason`, `context` | Escalation confirmation | 60s |
-| `consolidate_results` | Retrieve and consolidate subtask results | `task_ids` | Merged subtask results | 10s |
+| `consolidate_results` | Retrieve results for multiple tasks by ID | `task_ids` | Task results array | 10s |
 
-## Skill Management Tools (4)
+## Skill Management Tools (2)
 
 | Tool | Description | Key Args | Return | Timeout |
 |------|-------------|----------|--------|---------|
 | `create_skill` | Create a new skill definition file in a workspace | `name`, `description`, `body` | Skill path | 60s |
 | `load_skill` | Load a skill definition by name | `name` | Skill definition | 10s |
-| `refine_skill` | Read and update an existing skill definition | `name`, `updates` | Updated skill path | 60s |
-| `install_skill` | Download a skill from registry URL or direct URL into workspace | `name`, `registry_url` or `url` | Installed skill path | 30s |
 
 ## Memory Tools (2)
 
 | Tool | Description | Key Args | Return | Timeout |
 |------|-------------|----------|--------|---------|
-| `save_memory` | Write to agent's MEMORY.md or daily log file | `content`, `memory_type` | Success confirmation | 10s |
-| `recall_memory` | Search agent's memory files and SQLite memory store | `query`, `since` | Memory entries | 10s |
+| `save_memory` | Save a memory entry for the calling agent | `content`, `memory_type` | Memory ID + status | 60s |
+| `recall_memory` | Search agent memories by keyword query | `query`, `limit` (opt), `since` (opt) | Memory entries array | 10s |
 
 ---
 
@@ -98,10 +96,10 @@ Not all tools are available to every agent role. The scope depends on the agent'
 | Team Management (7) | Yes | -- | -- |
 | Task Management (6) | Yes | Yes (scoped) | -- |
 | Status & Coordination (3) | Yes | Yes | -- |
-| Skill Management (4) | Yes | Yes | -- |
+| Skill Management (2) | Yes | Yes | -- |
 | Memory (2) | Yes | Yes | Yes |
 
-- **Main Assistant:** All 28 tools (admin, team, task, status, skill management, memory)
+- **Main Assistant:** All 26 tools (admin, team, task, status, skill management, memory)
 - **Team Leads:** Team-scoped tools (`dispatch_subtask`, `get_member_status`, `escalate`, `consolidate_results`, skill tools, memory tools)
 - **Regular Members:** No built-in management tools (only their configured 3rd-party MCP servers and memory tools)
 
@@ -155,7 +153,7 @@ export const MUTATING_TIMEOUT_MS = 60_000;       // 60s -- mutating/container op
 export const LONG_RUNNING_TIMEOUT_MS = 300_000;  // 5m  -- blocking operations
 ```
 
-Only `dispatch_task_and_wait` uses the 5-minute long-running timeout. `install_skill` uses a 30-second timeout (between query and mutating tiers).
+Only `dispatch_task_and_wait` uses the 5-minute long-running timeout.
 
 ---
 
@@ -175,7 +173,7 @@ Each agent role receives different SDK configuration when its executor is create
 
 | Setting | Main Assistant | Team Lead | Regular Member |
 |---------|---------------|-----------|----------------|
-| MCP servers | `openhive-tools` (28 tools) | `openhive-tools` (scoped subset) | 3rd-party MCP only |
+| MCP servers | `openhive-tools` (26 tools) | `openhive-tools` (scoped subset) | 3rd-party MCP only |
 | `settingSources` | `['project']` | `['project']` | `['project']` |
 | `permissionMode` | `'bypassPermissions'` | `'bypassPermissions'` | `'bypassPermissions'` |
 | Working directory | `/app/workspace` | `/app/workspace` | `/app/workspace/work/tasks/<id>` |

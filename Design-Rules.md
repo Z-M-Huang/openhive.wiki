@@ -41,7 +41,7 @@ Each rule references its source ADR and/or configuration location. When a rule a
 
 ## Conventions (style, violatable with justification)
 
-- **Built-in tool count:** 28 (reference [[Built-in Tools]] for canonical list)
+- **Built-in tool count:** 26 (reference [[Built-in Tools]] for canonical list)
 - **Agent roles:** Main Assistant, Team Lead, Regular Member
 - **Model tiers:** haiku (fast/cheap), sonnet (balanced), opus (powerful)
 - **Slug format:** lowercase alphanumeric + hyphens, 3-50 chars, regex `^[a-z0-9]+(-[a-z0-9]+)*$`

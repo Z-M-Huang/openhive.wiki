@@ -451,7 +451,7 @@ Example on the wire:
 When `is_main_assistant` is true:
 - The assistant agent gets all built-in tools (admin, team, task, status, skills, memory)
 - Team lead agents get team-scoped built-in tools (dispatch_subtask, escalate, memory, etc.)
-- Regular team member agents get no built-in tools
+- Regular team member agents get no built-in management tools (only memory tools)
 
 #### `task_dispatch` -- Task Assignment
 

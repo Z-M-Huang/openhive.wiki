@@ -40,19 +40,21 @@ See: [[Communication Patterns]]
 
 ## Task Lifecycle
 
-Tasks follow a strict state machine: `pending -> assigned -> running -> completed | failed | cancelled`. Failed tasks can retry by transitioning back to `pending` if retries are configured.
+Tasks follow a strict state machine: `pending -> running -> completed | failed | cancelled | escalated`. Failed tasks can retry by transitioning back to `pending` if retries are configured.
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending
-    pending --> assigned : Orchestrator assigns agent
+    pending --> running : Orchestrator dispatches to agent
     pending --> cancelled : Parent cancels
-    assigned --> running : Agent begins execution
-    assigned --> cancelled : Parent cancels
+    pending --> escalated : All blockers terminal (auto-escalate)
     running --> completed : Success
     running --> failed : Agent error or crash
     running --> cancelled : Parent cancels
+    running --> escalated : Agent requests escalation
     failed --> pending : Retry (if retries remaining)
+    failed --> escalated : No retries remaining, escalate to lead
+    escalated --> pending : Lead resolves and re-queues
     completed --> [*]
     cancelled --> [*]
 ```

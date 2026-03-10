@@ -77,7 +77,7 @@ Writes to the agent's memory files and indexes in SQLite.
 | `content` | string | Memory content to save |
 | `memory_type` | `'curated'` or `'daily'` | Target file: MEMORY.md (overwrite) or daily log (append) |
 
-**Timeout:** 10s (query tier, see [[Design Rules#con-09]])
+**Timeout:** 60s (mutating tier, see [[Design Rules#con-10]])
 
 ### `recall_memory`
 
@@ -86,6 +86,7 @@ Searches the agent's memory files and the SQLite memory store.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `query` | string | Search query (keyword-based) |
+| `limit` | number | Optional: max results to return |
 | `since` | Date | Optional: only return memories after this date |
 
 **Timeout:** 10s (query tier)
