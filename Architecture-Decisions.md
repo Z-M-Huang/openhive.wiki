@@ -764,3 +764,15 @@ Transitions:
 - Triggers create Tasks through normal dispatch pipeline (no special handling)
 - Future-Features.md updated to reference promotion
 - The `channel_event` trigger type replaces the informal "trigger pattern" concept in channel config
+
+## Decision 77: Team Routing and Scope Evolution
+**Date:** 2026-03-10
+**Decision:** The main assistant checks existing teams (`list_teams` + `get_team`) before creating new ones. If a user request overlaps with an existing team's scope, the main assistant asks the user whether to extend the existing team or create a new one. When extending, the team lead owns the entire scope evolution: creating new agents, updating its own definition file, and updating the team's CLAUDE.md.
+**Context:** Without routing guidance, the main assistant creates a new team for every request regardless of overlap. This mirrors real organizations -- work goes to the right team, and teams grow their scope when needed rather than spawning duplicate departments.
+**Implication:**
+- Main assistant uses `list_teams` + `get_team` to evaluate scope overlap before `create_team`
+- Ambiguous fit prompts user confirmation (extend existing vs create new)
+- Team lead updates its own `.claude/agents/<lead>.md` to reflect broader scope
+- Team lead updates `CLAUDE.md` with new delegation instructions for added capabilities
+- No new tools needed -- uses existing `list_teams`, `get_team`, `create_agent`, `dispatch_task`
+- Team scope = lead's definition (per Decision 25) -- updating the lead's definition IS updating team scope

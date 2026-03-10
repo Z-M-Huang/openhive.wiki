@@ -189,6 +189,79 @@ Team leads can add agents dynamically while the team is already running — not 
 
 Every agent creation or deletion (initial or mid-flight) is reported to root via `org_chart_update` so root always has an accurate org chart. See [[WebSocket Protocol#org_chart_update]] for wire format.
 
+## Team Routing and Scope Evolution
+
+When a user request overlaps with an existing team's domain, the main assistant must decide whether to route to the existing team, extend it, or create a new team. This mirrors a real organization -- you don't spin up a new department for every request; you route work to the right team or grow an existing one.
+
+### Routing Decision Flow
+
+```
+1. User sends request (e.g., "Should I turn on the irrigation system given the weather?")
+2. Main assistant calls list_teams + get_team to evaluate existing teams
+3. Decision:
+   a. Clear fit     → dispatch_task to existing team (no changes needed)
+   b. Partial fit   → ask user: extend existing team or create new one?
+   c. No fit        → create new team (two-step: create_agent + create_team)
+4. If extending → dispatch task to team lead: "Add capability for X"
+5. Team lead handles scope expansion autonomously (see below)
+```
+
+The main assistant uses `list_teams` and `get_team` to discover existing teams and evaluate whether the request falls within a team's current scope. If the fit is ambiguous (e.g., "irrigation" is related to but distinct from "weather"), the main assistant asks the user rather than deciding unilaterally.
+
+### Scope Evolution (Team Lead Responsibility)
+
+When a team's scope needs to expand, the **team lead** owns the entire process. This follows [[Architecture Decisions#decision-63-team-lead-as-team-architect]] -- the team lead is solely responsible for its team's composition and scope.
+
+```
+1. Team lead receives task requiring new capability
+2. Team lead creates new worker agent:
+   create_agent(name, description, team_slug)
+3. Team lead updates its own definition file:
+   .claude/agents/<lead-name>.md  →  broader description + scope
+4. Team lead updates the team's CLAUDE.md:
+   teams/<slug>/CLAUDE.md  →  new delegation instructions for the added capability
+5. Org chart auto-updates via org_chart_update WS message
+6. Team lead dispatches subtask to the new agent
+```
+
+The team lead updates **two files** when scope expands:
+
+| File | What changes | Why |
+|------|-------------|-----|
+| `.claude/agents/<lead-name>.md` | Lead's description and content reflect broader scope | Team scope = lead's definition ([[Architecture Decisions#decision-25]]) |
+| `teams/<slug>/CLAUDE.md` | Delegation instructions include the new agent's capability | Agents read CLAUDE.md for team context and routing guidance |
+
+This is autonomous -- the team lead does not need permission from the main assistant or user to restructure its own team. It creates agents, updates its own definition, and updates the team charter as part of fulfilling the dispatched task.
+
+### Example: Weather Team Scope Expansion
+
+```
+Initial state:
+  weather-team: "Fetch current weather data for any city"
+  └── weather-fetcher agent
+
+User says: "Should I turn on the irrigation system given the weather in Miami?"
+
+Main assistant:
+  1. list_teams → finds weather-team
+  2. get_team("weather") → scope is "weather data retrieval"
+  3. Irrigation is related but not covered → asks user:
+     "The weather team handles weather data. Should I extend it
+      to cover irrigation decisions, or create a new irrigation team?"
+  4. User says: "Extend the weather team"
+
+Main assistant dispatches to weather-team lead:
+  "Add capability for irrigation system recommendations based on weather data"
+
+Weather-team lead:
+  1. create_agent("irrigation-advisor", "Analyzes weather conditions to recommend
+     irrigation scheduling decisions", "weather")
+  2. Updates own definition: "Coordinates weather data retrieval AND irrigation
+     advisory tasks by delegating to specialized worker agents"
+  3. Updates CLAUDE.md: adds delegation instructions for irrigation queries
+  4. dispatch_subtask to irrigation-advisor: original user question
+```
+
 ## Communication Rules
 
 1. **No direct container-to-container communication** -- all messages route through root's WebSocket hub (see [[Design Rules#inv-03]])
