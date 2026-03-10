@@ -1,601 +1,535 @@
-# OpenHive - Architecture
+# Architecture
 
-## System Overview
+This page is the technical reference for OpenHive's system architecture. It consolidates the structural design, process flows, state machines, and autonomy mechanisms into a single authoritative source. For the philosophy behind these decisions, see [[Vision]].
 
-```
-User (any channel: Discord, WhatsApp, API, CLI, ...)
-  |
-  v
-+--------------------------------------------------------------+
-|                    ROOT CONTAINER                             |
-|                    (openhive image, OPENHIVE_IS_ROOT=true)    |
-|                                                              |
-|  +--------------------------------------------------------+  |
-|  |               UNIFIED ORCHESTRATOR                      |  |
-|  |                                                        |  |
-|  |  +---------------+ +----------------+ +--------------+ |  |
-|  |  | Channel       | | Message        | | REST API     | |  |
-|  |  | Router        | | Router         | | Server       | |  |
-|  |  | (extensible   | |                | | (Fastify +   | |  |
-|  |  |  interface)   | | Routes ALL     | |  Web Portal  | |  |
-|  |  |              | | inter-agent    | |  + Internal  | |  |
-|  |  | Discord,     | | messages via   | |  API)        | |  |
-|  |  | WhatsApp,    | | WebSocket.     | |              | |  |
-|  |  | API, CLI     | | Enforces       | | + WebSocket  | |  |
-|  |  |              | | hierarchy.     | |   (portal)   | |  |
-|  |  +------+-------+ +-------+--------+ +------+------+ |  |
-|  |         |                 |                  |        |  |
-|  |  +------+-------+ +------+--------+ +-------+------+ |  |
-|  |  | Message      | | Container     | | Config       | |  |
-|  |  | Store        | | Manager       | | Manager      | |  |
-|  |  | (Drizzle/    | | (dockerode)   | | (YAML files) | |  |
-|  |  |  SQLite)     | |               | |              | |  |
-|  |  +--------------+ +---------------+ +--------------+ |  |
-|  |                                                        |  |
-|  |  +--------------------------------------------------+ |  |
-|  |  | Drizzle ORM + SQLite: messages, tasks, logs,     | |  |
-|  |  | sessions                                          | |  |
-|  |  +--------------------------------------------------+ |  |
-|  |                                                        |  |
-|  |  +-----------+ +-------------+ +-------------------+  |  |
-|  |  | Crypto    | | Event Bus   | | Logging           |  |  |
-|  |  | (AES-256  | | (pub/sub    | | (DB + stdout,     |  |  |
-|  |  |  -GCM)    | |  + WS)      | |  auto-archive)    |  |  |
-|  |  +-----------+ +-------------+ +-------------------+  |  |
-|  |                                                        |  |
-|  |  +--------------------------------------------------+ |  |
-|  |  |        AGENT EXECUTORS (in root container)        | |  |
-|  |  |                                                    | |  |
-|  |  |  +------------+ +-------------+ +-------------+   | |  |
-|  |  |  | Main Asst  | | Team A      | | Team B      |   | |  |
-|  |  |  | (SDK)      | | Lead (SDK)  | | Lead (SDK)  |   | |  |
-|  |  |  +------------+ +-------------+ +-------------+   | |  |
-|  |  +--------------------------------------------------+ |  |
-|  +--------------------------------------------------------+  |
-|                                                              |
-|  .run/workspace/ (recursive: own work + nested child teams)  |
-|  data/ (openhive.yaml + providers.yaml only)                 |
-+-----------------------------+--------------------------------+
-                              |
-                         Docker API (socket, root-only)
-                              |
-             +----------------+-------------------+
-             |                                    |
-     +-------v-------+                    +-------v-------+
-     | Team A        |                    | Team B        |
-     | Container     |                    | Container     |
-     | (openhive,    |                    | (openhive,    |
-     |  non-root)    |                    |  non-root)    |
-     |               |                    |               |
-     | +------------+|                    | +------------+|
-     | | Unified    ||                    | | Unified    ||
-     | | Orch.      ||                    | | Orch.      ||
-     | |    <> WS   ||                    | |    <> WS   ||
-     | |            ||                    | |            ||
-     | | +--------+ ||                    | | +--------+ ||
-     | | |Agt-1   | ||                    | | |Agt-4   | ||
-     | | |(member) | ||                    | | |(member)| ||
-     | | +--------+ ||                    | | +--------+ ||
-     | | +--------+ ||                    | | +--------+ ||
-     | | |Agt-2   | ||                    | | |Agt-5   | ||
-     | | |(member) | ||                    | | |(member)| ||
-     | | +--------+ ||                    | | +--------+ ||
-     | | +--------+ ||                    | +------------+|
-     | | |Agt-3   | ||                    |               |
-     | | |(member  | ||                    | /app/workspace|
-     | | |+leads   | ||                    +-------+-------+
-     | | |Team A1) | ||                            |
-     | | +--------+ ||               All containers connect
-     | +------------+|               to root via WS
-     |               |
-     | /app/workspace|            +-------v-------+
-     +-------+-------+           | Team A1       |
-             |                    | Container     |
-             |  create_team       | (openhive,    |
-             |  via WS to        |  non-root)    |
-             |  root container   |               |
-             +-------+---------> | +------------+|
-                                 | | Unified    ||
-                                 | | Orch.      ||
-                                 | |    <> WS   ||
-                                 | |            ||
-                                 | | +--------+ ||
-                                 | | |Agt-6   | ||
-                                 | | |(member)| ||
-                                 | | +--------+ ||
-                                 | | +--------+ ||
-                                 | | |Agt-7   | ||
-                                 | | |(member)| ||
-                                 | | +--------+ ||
-                                 | +------------+|
-                                 |               |
-                                 | /app/workspace|
-                                 +---------------+
+---
 
-  <> WS = WebSocket connection to root container (all non-root containers)
-  Team A1 spawned by Team A's lead via create_team -> root's orchestrator
-  Team A1's workspace is nested: .run/workspace/teams/team-a/teams/team-a1/
-  Team A sees Team A1's files at /app/workspace/teams/team-a1/
-```
+## Three-Layer Architecture
 
-The following diagram provides a simplified view of the system architecture:
+OpenHive separates into three layers with strict responsibility boundaries. This is the primary architectural diagram for the system.
 
 ```mermaid
 graph TB
-    User["User (Discord / WhatsApp / API / CLI)"]
+    subgraph Skills["Skills Layer (20-30 SKILL.md files)"]
+        direction LR
+        S1["Orchestration Skills<br/>task decomposition, routing,<br/>escalation policy, team creation"]
+        S2["Agent Behavior Skills<br/>communication, error handling,<br/>memory, task completion"]
+        S3["Integration Playbooks<br/>email, calendar, APIs,<br/>social media, webhooks"]
+    end
 
-    subgraph Root["Root Container (OPENHIVE_IS_ROOT=true)"]
-        subgraph Orch["Unified Orchestrator"]
-            CR["Channel Router"]
-            MR["Message Router"]
-            API["REST API + Web Portal"]
-            DB["SQLite (Drizzle ORM)"]
-            CM["Container Manager"]
-            CFG["Config Manager"]
-            EB["Event Bus"]
-            CRY["Crypto (AES-256-GCM)"]
-            LOG["Logging"]
+    subgraph Tools["MCP Tools Layer (~22 tools)"]
+        direction LR
+        T1["Team Management<br/>create_team, create_agent,<br/>get_team, inspect_topology"]
+        T2["Task Management<br/>create_task, dispatch_subtask,<br/>update_task_status, escalate"]
+        T3["Communication<br/>send_message,<br/>register_webhook"]
+        T4["Memory & Integration<br/>save_memory, recall_memory,<br/>create_integration"]
+    end
+
+    subgraph Infra["Infrastructure Layer (~4,000-5,000 lines TypeScript)"]
+        direction LR
+        I1["Control Plane<br/>orchestrator, router,<br/>event bus, org chart"]
+        I2["Containers<br/>Docker lifecycle,<br/>workspace mounts,<br/>health checks"]
+        I3["Channels<br/>Discord, WhatsApp,<br/>email adapters"]
+        I4["Storage<br/>SQLite + Drizzle ORM,<br/>file workspaces"]
+        I5["Security<br/>AES-256-GCM,<br/>scope enforcement,<br/>audit logging"]
+    end
+
+    Skills -- "LLM reads skills,<br/>calls tools" --> Tools
+    Tools -- "tools execute against<br/>infrastructure" --> Infra
+
+    style Skills fill:#e8eaf6,stroke:#283593
+    style Tools fill:#e3f2fd,stroke:#1565c0
+    style Infra fill:#fce4ec,stroke:#b71c1c
+```
+
+**Skills** define what agents do and when. **MCP Tools** provide validated, schema-checked I/O between the LLM and infrastructure. **Infrastructure** enforces invariants, manages lifecycle, and persists state. Behavioral decisions live in skills; structural guarantees live in code. See [[Vision]] for the invariants-vs-policies framework that governs this split.
+
+---
+
+## Control Plane Philosophy
+
+The root container runs the control plane. It is not a message bus or pass-through proxy. It actively orchestrates, validates, and audits every operation that crosses a container boundary.
+
+Responsibilities exclusive to the root container:
+
+- Inter-container message routing via WebSocket hub
+- Hierarchy enforcement and authorization (org chart)
+- Global task state tracking (task DAG with dependencies)
+- Container lifecycle management (create, start, stop, health, cleanup)
+- Database persistence (SQLite, single writer)
+- Channel adapters (Discord, WhatsApp, API, CLI)
+- Event bus (pub/sub, relayed to web portal)
+- Escalation and audit logging
+
+Every non-root container connects to root via a single WebSocket. There is no direct container-to-container communication.
+
+For full control plane internals -- workspace layout, container provisioning, WebSocket hub, org chart management -- see [[Control-Plane]].
+
+---
+
+## Two-Tier Routing
+
+When a message arrives that needs to be dispatched to a team, the system uses a two-tier approach to determine the target.
+
+**Tier 1 -- Known routes (code, deterministic).** The control plane checks the incoming message against configuration-defined mappings. These are explicit team slug associations defined in trigger configs or routing rules (e.g., `github.push` webhook routes to `code-review-team`). This tier is instant, requires no LLM call, and handles recurring patterns.
+
+**Tier 2 -- Novel/ambiguous routes (LLM, judgment).** When no configuration mapping matches, the main assistant evaluates the message using its routing skill. It considers available teams (via `inspect_topology` / `get_team`), their scopes, and the message intent, then makes a judgment call. This tier handles first-time requests, multi-team tasks, and nuanced intent.
+
+The two tiers form a decision tree:
+
+```mermaid
+flowchart TD
+    MSG["Incoming message / event"]
+    CHECK{"Config-defined<br/>route exists?"}
+    KNOWN["Tier 1: Deterministic dispatch<br/>to mapped team"]
+    LLM["Tier 2: Main assistant<br/>evaluates with routing skill"]
+    MATCH{"Existing team<br/>fits scope?"}
+    DISPATCH["Dispatch to<br/>existing team"]
+    PARTIAL{"Partial fit?"}
+    ASK["Ask user:<br/>extend team or<br/>create new?"]
+    CREATE["Create new team"]
+
+    MSG --> CHECK
+    CHECK -- "Yes" --> KNOWN
+    CHECK -- "No" --> LLM
+    LLM --> MATCH
+    MATCH -- "Yes" --> DISPATCH
+    MATCH -- "No" --> PARTIAL
+    PARTIAL -- "Yes" --> ASK
+    PARTIAL -- "No" --> CREATE
+```
+
+Over time, agents can propose new slug mappings to shift more traffic from Tier 2 to Tier 1, reducing LLM overhead for recurring patterns.
+
+---
+
+## Dispatch Chain
+
+Top-down task flow from user to executing agents. This is the authoritative sequence for how work moves through the hierarchy.
+
+```mermaid
+sequenceDiagram
+    participant User as User
+    participant CH as Channel Adapter
+    participant MA as Main Assistant
+    participant Root as Root WS Hub
+    participant TL as Team Lead
+    participant TM as Team Members
+
+    User->>CH: Send message
+    CH->>CH: Store in DB
+    CH->>MA: Route to main assistant
+    MA->>MA: Analyze intent, determine target team
+    MA->>Root: create_task (team slug, prompt)
+    Root->>Root: Validate authorization (org chart)
+    Root->>TL: task_dispatch via WS
+    TL->>TL: Decompose into subtasks
+    TL->>Root: dispatch_subtask (per member)
+    Root->>TM: task_dispatch via WS
+    TM->>TM: Execute work
+    TM-->>Root: task_result
+    Root-->>TL: Aggregate results
+    TL-->>Root: task_result (consolidated)
+    Root-->>MA: Return result
+    MA-->>CH: Response
+    CH-->>User: Reply via channel
+```
+
+Key properties:
+
+- Every dispatch crosses the root WebSocket hub, where it is authorized and logged.
+- Team leads decompose tasks and dispatch subtasks; members execute leaf work.
+- Results consolidate upward through the same chain. Leads aggregate multi-member output using their consolidation skill before reporting to their supervisor.
+- For sub-teams, the chain extends recursively: a member that also leads a sub-team dispatches further through root.
+
+---
+
+## Escalation Chain
+
+Bottom-up escalation when an agent is blocked. This is the authoritative sequence -- it replaces three separate descriptions in v1.
+
+```mermaid
+sequenceDiagram
+    participant Agent as Member Agent
+    participant Orch as Container Orchestrator
+    participant Root as Root WS Hub
+    participant TL as Team Lead
+    participant MA as Main Assistant
+    participant User as User (Channel)
+
+    Agent->>Orch: escalate (beyond scope)
+    Note over Agent: Task paused → status: escalated
+    Orch->>Root: escalation (correlationId, direction: up)
+    Root->>Root: Log to DB (source, dest, level, context)
+    Root->>TL: Route to team lead
+
+    alt Lead resolves
+        TL-->>Root: escalation_response (correlationId, direction: down)
+        Root-->>Orch: Route answer
+        Orch-->>Agent: Answer received
+        Note over Agent: Task resumes → status: active
+    else Lead cannot resolve
+        TL->>Root: escalation (correlationId, direction: up)
+        Root->>Root: Log escalation hop
+        Root->>MA: Route to main assistant
+        alt Assistant resolves
+            MA-->>Root: escalation_response (direction: down)
+            Root-->>TL: Route answer
+            TL-->>Root: Forward (direction: down)
+            Root-->>Orch: Route answer
+            Orch-->>Agent: Task resumes
+        else Escalate to user
+            MA->>User: Question via channel
+            User-->>MA: Answer
+            MA-->>Root: escalation_response (direction: down)
+            Root-->>TL: Forward
+            TL-->>Root: Forward (direction: down)
+            Root-->>Orch: Route answer
+            Orch-->>Agent: Task resumes
         end
-        subgraph RootAgents["Agent Executors (root)"]
-            MA["Main Assistant"]
-            TLA["Team A Lead"]
-            TLB["Team B Lead"]
-        end
     end
-
-    subgraph TeamA["Team A Container"]
-        OA["Orchestrator"]
-        A1["Agent-1 (member)"]
-        A2["Agent-2 (member)"]
-        A3["Agent-3 (member)"]
-    end
-
-    subgraph TeamB["Team B Container"]
-        OB["Orchestrator"]
-        A4["Agent-4 (member)"]
-        A5["Agent-5 (member)"]
-    end
-
-    User -->|messages| CR
-    API -->|portal| User
-    Orch --- RootAgents
-    Root -->|Docker API| TeamA
-    Root -->|Docker API| TeamB
-    TeamA -->|WebSocket| MR
-    TeamB -->|WebSocket| MR
 ```
 
-**Key: Single `openhive` image, one unified orchestrator codebase.**
-- Every container runs the same image and the same orchestrator code
-- The root container sets `OPENHIVE_IS_ROOT=true`, which enables extra services: channels, DB, REST API, web portal, WS hub server, Docker socket access
-- Non-root containers run only the orchestrator, agent executors, and WS client
-- Team lead is ALWAYS in the parent container
-- Any team container can spawn child team containers (recursive hierarchy) by requesting creation through root
-- All containers connect directly to the root container via WebSocket -- no container-to-container connections
+### When Escalation Happens
 
-## Single Image
+| Trigger | Description |
+|---|---|
+| Task blocked | Agent lacks information, credentials, or access to proceed |
+| Human input needed | Decision requires user confirmation or preference |
+| Exceeds capability | Task is outside the agent's skill set or model capacity |
+| Policy violation | Action would violate a configured safety boundary |
+| Out-of-scope work | Team lead determines the task does not fit the team's purpose (escalates with reason `out_of_scope`) |
 
-```
-openhive image:
-  Base: node:22-bookworm-slim
-  + Python 3 + pip (for MCP servers)
-  + Claude Code CLI (installed as 'node' user)
-  + bun (package manager)
-  + Compiled JS only (no source code):
-    backend/dist/ (unified orchestrator, agent-executor, ws, api, channels, etc.)
-  + Production node_modules (Claude Agent SDK, ws, Fastify, Drizzle, dockerode, etc.)
-  + Pre-built React SPA (web/dist/)
-  Runs as: 'node' user with sudo (NOPASSWD), zero security prompts
-  Entry: node backend/dist/index.js
+### The `escalated` Task State
 
-Root container (OPENHIVE_IS_ROOT=true):
-  Shared:   orchestrator, agent executor, WS client
-  Extras:   channels, DB (Drizzle + SQLite), REST API, web portal,
-            WS hub server, Docker socket, config data directory (data/)
+When an agent calls the `escalate` tool:
 
-Non-root container (OPENHIVE_IS_ROOT unset):
-  Shared:   orchestrator, agent executor, WS client
-  No:       channels, DB, REST API, web portal, Docker socket
-```
+1. The agent's current task transitions to `escalated` status and is paused.
+2. The control plane creates an escalation record with a correlation ID.
+3. The escalation routes upward through the chain of command.
+4. Each hop through root's WebSocket hub is logged with source AID, destination AID, correlation ID, direction, and timestamp.
+5. When the answer arrives back, the task transitions back to `active` and the agent receives the response.
+6. Follow-up questions within the same escalation reuse the same correlation ID.
 
-The image is MCP-capable (Node.js + Python pre-installed for 3rd-party MCP servers).
-Containers contain ONLY compiled code -- no TypeScript source, no devDependencies.
+---
 
-> **Runtime Model:** Bun is the development toolchain — used for package management (`bun install`), script execution (`bun run`), and test runner (`bun run test`). Node.js 22 is the production runtime inside Docker containers (`node dist/index.js`). This separation exists because native modules (notably `better-sqlite3`) require Node.js N-API compatibility, and Node.js 22 LTS provides the stability guarantees needed for production workloads.
+## Task State Machine
 
-## Communication: WebSocket
-
-All inter-container communication uses **WebSocket** -- one persistent bidirectional connection per container.
-
-```
-Container startup -> opens WS to ws://openhive:8080/ws/container?team=<tid>&token=<token>
-Root's orchestrator sends init config (agents, secrets, providers, MCP servers) as first message
-Then: bidirectional JSON message flow
-
-Root -> Container:  container_init, task_dispatch, tool_result, shutdown
-Container -> Root:  ready, heartbeat, task_result, escalation, tool_call, log_event*
-
-  * log_event: non-root containers stream log/event data to root via generic WS messages
-```
-
-All messages are verbose by default -- full detail for debugging, logging, and UI display.
-No stdin/stdout marker parsing. No file-based IPC. No polling. See [[WebSocket Protocol]] for full protocol spec. See [[Communication Patterns]] for detailed message routing and escalation flows.
-
-The following diagram shows the hub-and-spoke WebSocket topology. All non-root containers connect inward to the root; there are no direct container-to-container connections:
+Tasks follow a strict state machine. This is the authoritative definition -- see [[Database-Schema]] for the corresponding enum and storage details.
 
 ```mermaid
-graph TB
-    Root["Root Container<br/>(WS Hub Server)"]
-
-    TA["Team A Container<br/>(WS Client)"]
-    TB["Team B Container<br/>(WS Client)"]
-    TA1["Team A1 Container<br/>(WS Client)"]
-    TC["Team C Container<br/>(WS Client)"]
-
-    TA -->|"WS ?team=tid-a&token=..."| Root
-    TB -->|"WS ?team=tid-b&token=..."| Root
-    TA1 -->|"WS ?team=tid-a1&token=..."| Root
-    TC -->|"WS ?team=tid-c&token=..."| Root
-
-    Root -.-|"All messages route<br/>through root"| Root
+stateDiagram-v2
+    [*] --> pending
+    pending --> active : Orchestrator dispatches to agent
+    pending --> cancelled : Parent cancels
+    pending --> escalated : All blockers terminal (auto-escalate)
+    active --> completed : Success
+    active --> failed : Agent error or crash
+    active --> cancelled : Parent cancels
+    active --> escalated : Agent calls escalate tool
+    failed --> pending : Retry (if retries remaining)
+    failed --> escalated : No retries left → escalate to lead
+    escalated --> pending : Lead resolves → re-queued
+    completed --> [*]
+    cancelled --> [*]
 ```
 
-## Unified Orchestrator
+### States
 
-The same orchestrator code runs in every container. The root container's orchestrator additionally manages channels, DB, REST API, and web portal.
+| State | Description |
+|---|---|
+| `pending` | Task created, waiting for dispatch to an agent |
+| `active` | Agent is actively working on the task |
+| `completed` | Task finished successfully |
+| `failed` | Agent encountered an error; may retry if retries remain |
+| `escalated` | Agent called escalate; task paused, awaiting resolution from above |
+| `cancelled` | Task cancelled by parent or system |
 
-| Responsibility | All Containers | Root-Only |
-|---------------|:-:|:-:|
-| Agent lifecycle (spawn, track, stop SDK instances) | Yes | |
-| MCP server lifecycle (start/stop 3rd-party MCP servers) | Yes | |
-| Local message routing (task dispatches to correct agent) | Yes | |
-| SDK tool bridge (forward tool calls via WS, return results) | Yes | |
-| Heartbeat sender (30s, full verbose agent status) | Yes | |
-| Result collection (gather agent results, send via WS) | Yes | |
-| WebSocket client (connect to root, handle reconnection) | Yes | |
-| Inter-container message routing (route via WS hub) | | Yes |
-| Hierarchy enforcement (org chart authorization) | | Yes |
-| Task state tracking (global task DAG, dependencies) | | Yes |
-| Container lifecycle (start, stop, health, cleanup via dockerode) | | Yes |
-| Container spawning (centralized Docker API calls) | | Yes |
-| Org chart management (AID registry, authorization map) | | Yes |
-| Workspace scaffolding (nested directories under parent team) | | Yes |
-| Channel routing (Discord, WhatsApp, API, CLI adapters) | | Yes |
-| DB persistence (Drizzle ORM + SQLite) | | Yes |
-| REST API + web portal (Fastify, static SPA) | | Yes |
-| Event bus (in-memory pub/sub, relayed to WS for portal) | | Yes |
-| Escalation logging (source, destination, level, context to DB + stdout) | | Yes |
-| Verbose logging (all actions to DB with ALL parameters) | | Yes |
+### Task Dependency Tracking
 
-The orchestrator is **infrastructure code, NOT an agent**.
+Tasks can declare dependencies via the `blocked_by` field -- an array of task IDs that must reach a terminal state before this task can transition from `pending` to `active`. The control plane enforces this:
 
-## Container Lifecycle
+- When a blocking task completes, the control plane checks all tasks it blocks and dispatches any that are now unblocked.
+- Cycle prevention uses depth-first search (DFS) at task creation time. If adding a dependency would create a cycle, the task creation is rejected.
+- If all blocking tasks reach terminal failure states and the blocked task cannot proceed, it auto-escalates.
 
-Teams run in isolated Docker containers spawned by root. The `create_team` tool triggers workspace scaffolding, container creation via dockerode, WebSocket connection, and `container_init` configuration delivery.
-
-See [[Docker and Containers]] for full container spawning flow, workspace layout, and network topology.
-
-## Component Responsibilities
-
-### Orchestrator (All Containers)
-| Component | Responsibility |
-|-----------|---------------|
-| Agent Executor | One per agent -- wraps Claude Agent SDK `query()` calls, independently trackable |
-| In-Process MCP Server | Creates `openhive-tools` MCP server via `createSdkMcpServer()`, exposing 28 built-in tools to agent SDK instances. MCPBridge forwards calls to root via WebSocket, correlates responses. |
-| MCP Server Manager | Start/stop 3rd-party MCP server processes, connect to agent SDK instances |
-| Local Message Router | Route task dispatches from root to correct local agent |
-| Heartbeat | Reports full verbose agent status every 30 seconds |
-
-Built-in tools are exposed via an **in-process MCP server** (`openhive-tools`) created by the Claude Agent SDK's `createSdkMcpServer()`. The MCPBridge forwards tool calls to root via WebSocket and correlates responses by call_id. This is distinct from 3rd-party MCP servers which run as separate child processes.
-3rd-party **MCP servers** can be configured per-team for additional capabilities (GitHub, databases, etc.).
-
-### Root-Only Services
-| Component | Responsibility |
-|-----------|---------------|
-| Channel Router | Extensible channel adapters (Discord, WhatsApp, API, CLI), message routing |
-| Message Router | Routes all inter-container messages via WebSocket hub, enforces hierarchy, task dispatch and aggregation |
-| Container Manager | Docker lifecycle via dockerode (create, start, stop, health, cleanup). All container spawning centralized here. |
-| Config Manager | Load/save/validate/watch YAML config files (openhive.yaml, providers.yaml, per-team team.yaml in workspaces) |
-| REST API Server | Fastify-based web portal API + internal API |
-| Store Layer | Drizzle ORM + SQLite (WAL mode) persistence for messages, tasks, logs, sessions |
-| Event Bus | In-memory pub/sub, relayed to WebSocket for web portal |
-| Logging | DB-backed verbose logging with auto-archive. Receives log_event messages from all containers. |
-| Crypto | API key encryption/decryption (AES-256-GCM) |
-| Org Chart Service | Agent registry (AIDs), team-agent mapping, authorization |
-
-## Built-in Tools
-
-The system provides 26 built-in tools via an in-process MCP server (`openhive-tools`), organized into 6 categories: Admin (6), Team (7), Task (6), Status (3), Skills (2), Memory (2).
-
-See [[Built-in Tools]] for the full tool catalog, schemas, and role-based access.
-
-### React Web Portal
-| Component | Responsibility |
-|-----------|---------------|
-| Log Viewer | Query and display DB-backed logs with filters |
-| Team Visualizer | Org chart tree view -- brief status per node, click for full detail |
-| Task Monitor | Real-time task status, DAG view, agent activity (from heartbeats) |
-| Config Editor | Edit openhive.yaml and team.yaml files |
-| Settings | System status, channel status, master key unlock |
-
-## Communication & Escalation
-
-All inter-container communication flows through root's WebSocket hub. Agents follow a strict chain-of-command for both task dispatch (top-down) and escalation (bottom-up with correlation IDs).
-
-See [[Communication Patterns]] for detailed message routing, escalation chains, and hierarchy enforcement rules.
-
-## Team Lead Placement (FIXED, not flexible)
-
-Team lead ALWAYS lives in the **parent container** (see [[Design Rules#inv-01]]).
-
-The following diagram shows the org chart hierarchy with fixed lead placement. Each lead runs in its parent's container, not in the team's own container:
-
-```mermaid
-graph TB
-    User["User"]
-    MA["Main Assistant<br/>(root container)"]
-    TLA["Team A Lead<br/>(root container)"]
-    TLB["Team B Lead<br/>(root container)"]
-
-    A1["Agent-1<br/>(Team A container)"]
-    A2["Agent-2<br/>(Team A container)"]
-    A3["Agent-3 + Team A1 Lead<br/>(Team A container)"]
-
-    A4["Agent-4<br/>(Team A1 container)"]
-    A5["Agent-5<br/>(Team A1 container)"]
-
-    A6["Agent-6<br/>(Team B container)"]
-    A7["Agent-7<br/>(Team B container)"]
-
-    User --> MA
-    MA --> TLA
-    MA --> TLB
-    TLA --> A1
-    TLA --> A2
-    TLA --> A3
-    A3 --> A4
-    A3 --> A5
-    TLB --> A6
-    TLB --> A7
-```
-
-```
-Root Container (OPENHIVE_IS_ROOT=true):
-  +-- Unified Orchestrator (with root-only services)
-  +-- Agent Executors:
-  |     +-- Main Assistant (agent)
-  |     +-- Team A Lead (agent)      <-- leads Team A, runs here
-  |     +-- Team B Lead (agent)      <-- leads Team B, runs here
-
-Team A Container (non-root):
-  workspace: .run/workspace/teams/team-a/ -> /app/workspace
-  +-- Agent-1 (member)
-  +-- Agent-2 (member)
-  +-- Agent-3 (member, leads Team A1)  <-- also leads child team
-
-Team A1 Container (non-root):
-  workspace: .run/workspace/teams/team-a/teams/team-a1/ -> /app/workspace
-  +-- Agent-4 (member)
-  +-- Agent-5 (member)
-
-Team B Container (non-root):
-  workspace: .run/workspace/teams/team-b/ -> /app/workspace
-  +-- Agent-6 (member)
-  +-- Agent-7 (member)
-```
-
-## Deletion Behavior (Cascading)
-
-Workspace nesting makes deletion cascading and physical:
-
-- **Delete team -> deletes its lead agent** (lead is owned by the team)
-- **Delete lead agent -> deletes its team** (team can't exist without lead)
-- **Physical cascade:** Deleting a team workspace directory physically removes all nested child team workspaces. Deleting Team A's workspace at `.run/workspace/teams/team-a/` also removes `.run/workspace/teams/team-a/teams/team-a1/` and any deeper nesting.
-- **Cascade warning:** User MUST be warned before deleting a team that has nested child teams.
-- **Reassignment feature:** Before deletion, team lead can be reassigned to another team to prevent cascade.
-
-## Data Flow
-
-The following diagram shows the high-level data flow through the system, from user messages to team task execution and back:
-
-```mermaid
-graph LR
-    User["User"]
-    CH["Channel<br/>(Discord / WhatsApp / API)"]
-    MA["Main Assistant"]
-    TL["Team Lead"]
-    TM["Team Members"]
-
-    DB["SQLite DB<br/>(messages, tasks, logs)"]
-    WS["WebSocket Hub"]
-    CFG["Config Files<br/>(YAML)"]
-
-    User -->|message| CH
-    CH -->|store + route| MA
-    MA -->|dispatch_task| WS
-    WS -->|task_dispatch| TL
-    TL -->|subtasks| TM
-    TM -->|task_result| WS
-    WS -->|aggregate| MA
-    MA -->|response| CH
-    CH -->|reply| User
-
-    CH -.->|persist| DB
-    WS -.->|log events| DB
-    TL -.->|read| CFG
-```
-
-### Configuration Data (YAML files + agent definition files)
-```
-data/openhive.yaml (master config)
-  -> Read by root's orchestrator at startup
-  -> Hot-reloaded on file change (FileWatcher with 500ms debounce)
-  -> Contains: system settings, main assistant config, channel configs
-
-data/providers.yaml (global AI provider presets)
-  -> Global presets, NOT per-team
-  -> Agents reference presets by name
-
-  data/ contains ONLY these two files. No per-team configs in data/.
-
-<workspace>/team.yaml (per-team config, stored in team's own workspace)
-  -> Created by assistant via SDK tools -> root's orchestrator
-  -> Lives at e.g. .run/workspace/teams/team-a/team.yaml
-  -> Contains: TID, leader_aid, agents (with AIDs, provider preset refs),
-     MCP servers, env vars (no inline providers -- agents reference global presets)
-
-<workspace>/.claude/agents/<name>.md (agent definition files)
-  -> YAML frontmatter (name, description, optional model, tools)
-  -> Followed by optional free-form content
-  -> Written to team workspace by the orchestrator
-
-<workspace>/.claude/skills/<name>/SKILL.md (skill definition files)
-  -> YAML frontmatter (name, description, optional argumentHint, allowedTools, model)
-  -> Followed by the skill body/instructions
-  -> Written to team workspace by the orchestrator
-```
-
-### Runtime Data (Drizzle ORM + SQLite, root-only)
-```
-Messages    -> stored on receive from channels, queried for conversation context
-Tasks       -> created on dispatch, DAG tracking, dependencies, status
-TaskResults -> stored on completion, linked to tasks
-LogEntries  -> ALL actions with ALL parameters, auto-archived on size threshold
-              (non-root containers stream log events to root via WS)
-Sessions    -> per-agent session IDs for resume
-```
-
-### Org Chart Data (derived from configs, cached in memory at root)
-```
-Agent Registry:
-  - AID -> agent config (definition file, skills, provider)
-  - AID -> home team (which container the agent runs in)
-  - AID -> led teams (which teams this agent leads)
-
-Team Registry:
-  - TID -> team config
-  - TID -> container ID / WebSocket connection
-  - TID -> member AIDs
-  - TID -> lead AID
-  - TID -> parent team
-  - TID -> nested workspace path (e.g. .run/workspace/teams/team-a/)
-  - slug -> TID (workspace lookups use slug)
-```
-
-## Database
-
-SQLite (WAL mode) via Drizzle ORM. Single writer in root container only.
-
-See [[Database Schema]] for table definitions, task status enums, and system limits.
+---
 
 ## Agent Autonomy
 
-Agents operate autonomously through three mechanisms:
-- **[[Proactive Behavior]]** — Orchestrator-driven periodic checks via PROACTIVE.md files
-- **[[Agent Memory]]** — Per-agent persistent memory (workspace files + SQLite index)
-- **[[Trigger System]]** — Cron schedules, webhooks, channel events, and task completion triggers
+Agents operate autonomously through three complementary mechanisms: triggers, proactive behavior, and memory. Together these transform the system from purely reactive (user asks, agents work) to event-driven and self-directed.
 
-### Loop Prevention
+### Triggers
 
-The orchestrator (infrastructure code, not an agent) monitors behavioral patterns to detect and break loops (see [Decision 69](Architecture-Decisions#decision-69-loop-prevention-via-orchestrator-level-rate-limiting)). This is complementary to the static limits above (`max_depth`, `max_teams`, etc.).
+Triggers are system-level automation that creates tasks based on schedules, external events, or internal signals. They feed into the normal `dispatchTask()` flow -- no special handling or bypass of orchestrator logic.
+
+| Type | Source | Example |
+|---|---|---|
+| `cron` | Time-based schedule (node-cron) | `0 9 * * MON` -- weekly Monday 9 AM report |
+| `webhook` | External HTTP POST to `/api/v1/hooks/<path>` | GitHub PR opened -- route to code-review-team |
+| `channel_event` | Message pattern match in a channel | Support message matching regex -- route to support-team |
+| `task_completion` | Another task finishes | Deploy after build completes |
+
+Triggers can be defined at global scope (`openhive.yaml` under `triggers:`) or team scope (`team.yaml` under `triggers:`). For full configuration format, see [[Configuration-Schemas]].
+
+```mermaid
+graph LR
+    Cron["node-cron<br/>(schedule)"]
+    WH["Fastify<br/>(/api/v1/hooks/)"]
+    EB["EventBus<br/>(channel_event,<br/>task_completion)"]
+    TS["TriggerScheduler"]
+    Disp["Orchestrator<br/>.dispatchTask()"]
+    DAG["Task DAG"]
+
+    Cron --> TS
+    WH --> TS
+    EB --> TS
+    TS -->|"creates task"| Disp
+    Disp --> DAG
+```
+
+Triggers connect to two-tier routing: a trigger with an explicit `target_team` bypasses the LLM (Tier 1 known route). A trigger without a target team falls through to the main assistant for Tier 2 judgment routing.
+
+### Proactive Behavior
+
+Proactive behavior is orchestrator-driven, not agent-driven. Agents do not maintain their own timers. Instead, the control plane manages per-agent intervals and dispatches `proactive_check` tasks when the timer fires and the agent is idle.
+
+```mermaid
+flowchart TD
+    TIMER["Timer fires<br/>(per-agent interval)"]
+    CHECK{"Agent idle?"}
+    SKIP["Skip check<br/>log proactive.skip"]
+    READ["Read agent's<br/>PROACTIVE.md"]
+    DISPATCH["Dispatch proactive_check<br/>task (with check ID)"]
+    EVAL["Agent evaluates checks"]
+    ACT{"Actionable?"}
+    FOLLOW["Create follow-up<br/>tasks via dispatch"]
+    DONE["No action needed"]
+
+    TIMER --> CHECK
+    CHECK -- "No (busy)" --> SKIP
+    CHECK -- "Yes" --> READ
+    READ --> DISPATCH
+    DISPATCH --> EVAL
+    EVAL --> ACT
+    ACT -- "Yes" --> FOLLOW
+    ACT -- "No" --> DONE
+```
+
+Key rules:
+
+- **Skip-if-busy.** If the agent is working when the timer fires, the check is skipped (not queued). Logged as `proactive.skip`.
+- **Idempotency.** Each proactive task carries a `proactive_check_id` (date + agent AID) to prevent duplicate dispatches.
+- **Interval bounds.** Minimum: 5 minutes. Default: 30 minutes. Set to `0` to disable.
+- **Distinct from heartbeat.** Heartbeats are 30-second health pings. Proactive checks are configurable-interval behavioral loops.
+
+### Memory
+
+Agent memory uses a two-tier model:
+
+- **Workspace files** -- `MEMORY.md` in the agent's workspace directory, loaded into the system prompt at task start.
+- **SQLite index** -- structured memory entries indexed for search, stored in root's database.
+
+When a task starts, the orchestrator reads `MEMORY.md` and prepends it to the agent's context. During execution, agents call `save_memory` to persist learned patterns, user preferences, or operational context. Memory persists across container restarts via bind-mounted workspaces.
+
+For memory format, injection flow, and lifecycle details, see [[Skill-Standards]].
+
+For how agents use these autonomy mechanisms to extend and heal themselves, see [[Self-Evolution]]. For the complete taxonomy of what can be extended at runtime, see [[Extensibility]].
+
+---
+
+## Team Hierarchy
+
+### OrgChart
+
+The control plane maintains an in-memory org chart -- a tree structure mapping every agent and team in the system. It provides constant-time lookups for:
+
+- Agent-to-team membership
+- Team-to-parent relationships
+- Lead-to-team assignments
+- Authorization scope checks (can agent X dispatch to agent Y?)
+
+The org chart is derived from configuration files and updated via `org_chart_update` WebSocket messages whenever agents or teams are created, modified, or deleted. For provisioning and lifecycle details, see [[Control-Plane]].
+
+### Team Lead Placement
+
+The team lead always runs in the parent container, not the team's own container. This is a structural invariant.
+
+```
+Root Container:
+  +-- Main Assistant
+  +-- Team-A Lead         <-- leads Team A, runs HERE
+  +-- Team-B Lead         <-- leads Team B, runs HERE
+
+Team-A Container:
+  +-- Member-1
+  +-- Member-2
+  +-- Sub-Team-A1 Lead    <-- leads Sub-Team-A1, runs HERE
+
+Sub-Team-A1 Container:
+  +-- Member-3
+  +-- Member-4
+```
+
+This placement gives the lead direct access to both its parent's context (the container it runs in) and its team's workspace (visible as a subdirectory). The lead bridges layers of the hierarchy.
+
+### Team Creation Flow
+
+Teams are created through a validated chain. Leads create sub-teams -- the root container does not create teams directly. The user requests through the assistant, who delegates to leads.
+
+```mermaid
+flowchart TD
+    REQ["User requests team<br/>or lead decides to create"]
+    VALIDATE["Assistant / lead validates:<br/>purpose, slug, composition"]
+    SCAFFOLD["Root scaffolds workspace<br/>under parent teams/ dir"]
+    YAML["Root writes team.yaml"]
+    DOCKER["Root creates + starts<br/>Docker container<br/>(mounts workspace)"]
+    WS["New container connects<br/>via WebSocket"]
+    INIT["Root sends container_init<br/>(agents, secrets, providers)"]
+    SDK["Container starts<br/>agent SDK instances"]
+    READY["Container reports ready"]
+    ORG["Root updates org chart"]
+    DONE["Team operational"]
+
+    REQ --> VALIDATE
+    VALIDATE --> SCAFFOLD
+    SCAFFOLD --> YAML
+    YAML --> DOCKER
+    DOCKER --> WS
+    WS --> INIT
+    INIT --> SDK
+    SDK --> READY
+    READY --> ORG
+    ORG --> DONE
+```
+
+Chain of command for creation: the main assistant can create top-level teams. Team leads can create sub-teams within their scope. Members cannot create teams unless they also hold a lead role. All creation requests route through root's container manager.
+
+---
+
+## Common Folder
+
+Every container ships with `/app/common/` baked into the Docker image. This folder provides baseline capabilities available to all agents regardless of team.
+
+```
+/app/common/
+  +-- skills/          # Shared skill definitions (escalation, memory, health, etc.)
+  +-- scripts/         # Utility helpers (send-email.py, http-client.ts, parse-rss.py)
+  +-- templates/       # Standard formats (CLAUDE.md, agent definition, integration config)
+```
+
+Key properties:
+
+- **Read-only.** Part of the Docker image. Agents read from it but cannot modify it.
+- **One copy per container.** Not duplicated per agent or per workspace.
+- **Team overrides.** A team skill with the same filename as a common skill takes precedence (full file shadow, not merge).
+- **Scripts are I/O helpers.** Small utilities for common operations (HTTP, email, RSS) so integration configs do not reinvent these.
+
+See [[Vision]] for how the common folder fits the three-layer architecture and [[Control-Plane]] for mount details.
+
+---
+
+## Loop Prevention and Rate Limiting
+
+The control plane monitors agent behavior to detect and break runaway loops. This uses cheap, constant-time in-memory counters -- no LLM involvement for detection.
+
+### Per-Agent Sliding Window Rate Limiter
+
+Each agent has independent rate counters with configurable limits:
+
+| Limit | Default | Scope |
+|---|---|---|
+| `max_team_creates_per_minute` | 5 | `create_team` calls per agent per minute |
+| `max_task_dispatches_per_minute` | 30 | `create_task` / `dispatch_subtask` calls per agent per minute |
+| `max_escalation_hops` | 10 | Hops per correlation ID before cycle is broken |
+
+When a limit is exceeded, the action is rejected with a `RATE_LIMITED` error. The agent can retry after the window slides.
+
+### Loop Detection
 
 | Loop Type | Detection | Response |
-|-----------|-----------|----------|
+|---|---|---|
 | Retry loop | `max_retries` per task exceeded | Task fails terminal, escalated to lead |
-| Team spawn loop | `create_team` calls per agent exceed `max_team_creates_per_minute` (default 5) | Action rejected with `RATE_LIMITED` error |
-| Task flood | `dispatch_task` calls per agent exceed `max_task_dispatches_per_minute` (default 30) | Action rejected with `RATE_LIMITED` error |
-| Circular escalation | Same correlation ID exceeds `max_escalation_hops` (default 10) | Cycle broken, escalated directly to user |
-| Stuck agent | Heartbeat shows same task beyond agent timeout | SDK instance killed (SIGTERM → SIGKILL) |
+| Team spawn loop | `create_team` rate exceeded | Rejected with `RATE_LIMITED` |
+| Task flood | `create_task` / `dispatch_subtask` rate exceeded | Rejected with `RATE_LIMITED` |
+| Circular escalation | Same correlation ID exceeds max hops | Cycle broken, escalated directly to user |
+| Stuck agent | Heartbeat shows same task beyond timeout | SDK instance killed (SIGTERM then SIGKILL) |
 
-**Anomaly notification flow:**
+### Anomaly Response Flow
 
-```
-Orchestrator detects anomaly (loop, rate exceeded, stuck agent)
-  ↓
-Orchestrator pauses the offending agent/team
-  ↓
-Orchestrator notifies main assistant via existing dispatch mechanism
-  ↓
-Main assistant decides:
-  ├── Restart the agent
-  ├── Kill the team
-  └── Escalate to user (via messaging channel)
-```
+When the orchestrator detects an anomaly, it pauses the offending agent or team, then notifies the main assistant via the normal dispatch mechanism. The main assistant decides whether to restart the agent, kill the team, or escalate to the user. The orchestrator does cheap monitoring; the main assistant does expensive reasoning only when needed.
 
-The orchestrator does cheap, constant monitoring (in-memory counters). The main assistant does expensive, occasional reasoning (only invoked when an anomaly is detected).
+---
 
-**Rate limit configuration** (under `limits:` in `openhive.yaml`):
+## Event System
 
-| Limit | Default | Description |
-|-------|---------|-------------|
-| `max_team_creates_per_minute` | 5 | Maximum `create_team` calls per agent per minute |
-| `max_task_dispatches_per_minute` | 30 | Maximum `dispatch_task` calls per agent per minute |
-| `max_escalation_hops` | 10 | Maximum hops for a single escalation chain before breaking |
+The control plane runs an in-memory pub/sub EventBus for internal system events. The EventBus decouples producers from consumers and enables the web portal to receive real-time updates.
 
-## Container Infrastructure
+Events are used for:
 
-See [[Docker and Containers]] for Docker network topology, workspace layout, and container mount points.
+- **Heartbeat** -- 30-second agent status reports from all containers
+- **Task state changes** -- transitions in the task state machine (pending, active, completed, etc.)
+- **Container lifecycle** -- container created, ready, stopped, health check failed
+- **Trigger firing** -- cron tick, webhook received, channel event matched, task completion detected
+- **Org chart updates** -- agent or team created, modified, deleted
+
+Events originate in any container but are relayed to root via WebSocket. Root's EventBus broadcasts to local subscribers (trigger scheduler, logging, web portal relay). The web portal receives events through a secondary WebSocket connection from the REST API server.
+
+---
 
 ## Source Code Layout
 
 ```
-openhive/
-+-- backend/                          # Unified TypeScript codebase (runs in all containers)
-|   +-- src/
-|   |   +-- index.ts                  # Entry point (checks OPENHIVE_IS_ROOT for startup behavior)
-|   |   +-- api/                      # REST API handlers (Fastify) [root-only]
-|   |   +-- channel/                  # Discord, WhatsApp, API, CLI adapters [root-only]
-|   |   +-- config/                   # YAML config management
-|   |   +-- container/                # Docker container lifecycle (dockerode) [root-only]
-|   |   +-- crypto/                   # AES-256-GCM key encryption
-|   |   +-- domain/                   # Domain types, errors, enums
-|   |   +-- event/                    # Event bus (pub/sub)
-|   |   +-- executor/                 # Agent executor (one per agent, wraps SDK query)
-|   |   +-- logging/                  # DB-backed structured logging [root], stdout [non-root]
-|   |   +-- orchestrator/             # Unified orchestrator, task dispatch, agent/skill files
-|   |   +-- store/                    # Drizzle ORM + SQLite layer [root-only]
-|   |   +-- ws/                       # WebSocket hub [root] + WS client [non-root]
-|   +-- package.json
-|   +-- tsconfig.json
-|   +-- vitest.config.ts
-+-- web/                              # React SPA (monitoring + config)
-+-- main-assistant/                   # Main assistant static template (git-tracked, baked into Docker image)
-|   +-- CLAUDE.md                    # Main assistant system prompt and skill index
-|   +-- .claude/
-|   |   +-- settings.json           # Allowed tools config
-|   |   +-- skills/                 # 26 built-in SKILL.md files (copied into team workspaces)
-|   |       +-- create-team/
-|   |       |   +-- SKILL.md
-|   |       +-- dispatch-task/
-|   |       |   +-- SKILL.md
-|   |       +-- ...                  # (28 skill directories total)
-|   +-- work/                        # Empty work directory template
-+-- deployments/
-|   +-- Dockerfile                    # Single image (unified codebase + web SPA)
-|   +-- docker-compose.yml
-+-- data/
-|   +-- openhive.yaml                # Master config
-|   +-- providers.yaml               # Global AI provider presets
-+-- .run/                            # Runtime state (gitignored)
-|   +-- workspace/                   # Root workspace (→ /app/workspace in root container)
-|       +-- openhive.db              # SQLite DB (root only)
-|       +-- CLAUDE.md
-|       +-- .claude/
-|       |   +-- settings.json
-|       |   +-- agents/
-|       |   |   +-- <name>.md
-|       |   +-- skills/
-|       |       +-- <name>/
-|       |           +-- SKILL.md
-|       +-- work/
-|       |   +-- tasks/
-|       +-- teams/                   # Child team workspaces (recursive)
-|           +-- <team-slug>/
-|               +-- team.yaml
-|               +-- CLAUDE.md
-|               +-- .claude/
-|               +-- work/tasks/
-|               +-- teams/           # Grandchild teams (recursive)
-+-- package.json
-+-- README.md
+src/
+├── index.ts                    # Entry point (checks OPENHIVE_IS_ROOT)
+├── control-plane/              # Root orchestration
+│   ├── orchestrator.ts         # Unified orchestrator (runs in all containers)
+│   ├── router.ts               # Two-tier routing (known routes + LLM fallback)
+│   └── event-bus.ts            # In-memory pub/sub
+├── containers/                 # Docker management (root-only)
+│   ├── runtime.ts              # Container create/start/stop
+│   ├── manager.ts              # Lifecycle coordination
+│   └── health.ts               # Health checks, stuck agent detection
+├── mcp/                        # MCP tool implementations
+│   ├── tools/                  # ~22 tool handlers
+│   ├── bridge.ts               # WebSocket <-> MCP bridge (call_id correlation)
+│   └── registry.ts             # Tool registration and discovery
+├── websocket/                  # WS server + hub
+│   ├── server.ts               # WS hub server (root-only)
+│   ├── hub.ts                  # Connection registry, message routing
+│   └── connection.ts           # WS client (non-root containers)
+├── storage/                    # SQLite + file storage (root-only)
+│   ├── database.ts             # Drizzle ORM setup, WAL mode
+│   ├── stores/                 # Per-entity stores (tasks, messages, logs, sessions)
+│   └── migrations/             # Schema migrations
+├── channels/                   # External messaging adapters (root-only)
+│   ├── adapter.ts              # Channel adapter interface
+│   ├── discord.ts              # Discord adapter
+│   └── slack.ts                # Slack adapter
+├── security/                   # Credentials, auth
+│   └── key-manager.ts          # AES-256-GCM encryption, scope enforcement
+└── types/                      # Shared TypeScript types
+    └── index.ts                # Domain types, enums, interfaces
 ```
+
+The same codebase ships in every container. The `OPENHIVE_IS_ROOT` environment variable controls which services start: root containers activate channels, database, REST API, WebSocket hub server, and Docker socket access. Non-root containers run only the orchestrator, agent executors, and WebSocket client.
+
+---
+
+## Cross-References
+
+| Topic | Page |
+|---|---|
+| Design philosophy and three-layer rationale | [[Vision]] |
+| Agent-as-Feature model | [[Agent-as-Feature]] |
+| Control plane internals, workspace layout, provisioning | [[Control-Plane]] |
+| Design invariants and structural rules | [[Design-Rules]] |
+| Architecture decision log | [[Architecture-Decisions]] |
+| Skill format, memory conventions, PROACTIVE.md | [[Skill-Standards]] |
+| Full MCP tool catalog and schemas | [[MCP-Tools]] |
+| Trigger and team YAML formats | [[Configuration-Schemas]] |
+| Task status enum, database tables | [[Database-Schema]] |
+| WebSocket message types, wire format | [[WebSocket-Protocol]] |
+| Self-developing integration pattern | [[Self-Developing-Integrations]] |
+| Runtime extension surfaces and taxonomy | [[Extensibility]] |
+| Self-evolution stages and patterns | [[Self-Evolution]] |

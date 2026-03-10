@@ -1,181 +1,132 @@
-# OpenHive - Technology Stack & Dependencies
+# Technology Stack
 
-## TypeScript/Bun Backend
+Reference card for all runtime, development, and infrastructure dependencies. For how these components interact, see [[Architecture]] and [[Control-Plane]].
 
-Every container runs the same unified `openhive` image. The root container (`OPENHIVE_IS_ROOT=true`) additionally enables messaging channels, database, REST API, web portal, and WebSocket hub server. Non-root containers run the same orchestrator code but forward events and logs to root via WebSocket.
+---
 
-> **Dev vs Production runtime:** Bun is used exclusively as the development toolchain (package management, scripts, test runner). Production containers run on **Node.js 22 LTS** for native module compatibility (`better-sqlite3` requires Node-API) and LTS stability.
+## Runtime
 
-| Component | Technology | Purpose |
-|-----------|-----------|---------|
-| Dev Toolchain | Bun 1.3+ | Package management, script execution, test runner |
-| Production Runtime | Node.js 22 LTS | Container entry point (`node dist/index.js`). Required for native module compatibility (better-sqlite3) and production stability |
-| Language | TypeScript 5.7 | Backend logic, strict mode enforced |
-| HTTP Framework | Fastify 5.3 | REST API server |
-| CORS | @fastify/cors 10.0 | Cross-origin request handling |
-| Static Files | @fastify/static 8.1 | Serve embedded React SPA |
-| WebSocket Server | @fastify/websocket 11.0 | Fastify WebSocket integration |
-| WebSocket | ws 8.18 | Raw WebSocket connections to containers |
-| Database ORM | Drizzle ORM 0.41 | SQLite persistence layer |
-| Database Tooling | drizzle-kit 0.30 | Schema migrations and introspection |
-| Database Driver | better-sqlite3 9.6 | SQLite driver (WAL mode) |
-| Docker | dockerode 4.0 | Container lifecycle management (sibling containers) |
-| Discord | discord.js 14.18 | Discord channel adapter |
-| WhatsApp | baileys 6.7 | WhatsApp channel adapter |
-| Config | yaml 2.8 | YAML config file parsing |
-| Logging | pino 9.6 | Structured logging to stdout |
-| Log Formatting | pino-pretty 13.0 | Human-readable log output (dev) |
-| File Watching | chokidar 4.0 | Config file live-reload |
-| IDs | uuid 11.1 | UUID generation for TIDs, AIDs |
-| Crypto | argon2 0.43 | Master key derivation (AES-256-GCM) |
-| Concurrency | async-mutex 0.5 | Mutual exclusion for concurrent operations |
-| Scheduling | node-cron 3.0 | Cron-based trigger scheduling |
-| Agent SDK | @anthropic-ai/claude-agent-sdk 0.2 | AI agent execution (one instance per agent). Requires `settingSources: ['project']` to load workspace files (CLAUDE.md, settings.json, agent/skill definitions) |
-| MCP SDK | @modelcontextprotocol/sdk 1.8 | In-process MCP server for built-in tools |
-| Validation | zod 3.25 | Runtime schema validation for messages |
+Every container runs the same unified `openhive` image. The root container (`OPENHIVE_IS_ROOT=true`) additionally enables messaging channels, database, REST API, web portal, and WebSocket hub server.
 
-## Web Portal (React)
+> **Dev vs Production runtime:** Bun is the development toolchain (package management, scripts, test runner). Production containers run on **Node.js 20+ LTS** for native module compatibility (`better-sqlite3` requires Node-API) and LTS stability.
 
-Monitoring and configuration SPA. No AI functionality in the web frontend.
+---
 
-| Component | Technology | Purpose |
-|-----------|-----------|---------|
-| Framework | React 18.3 | UI framework |
-| Language | TypeScript 5.7 | Type safety |
-| Bundler | Vite 6.0 | Dev server + production build |
-| UI Components | shadcn/ui (Radix primitives) | Component library |
-| Dialog | @radix-ui/react-dialog 1.1 | Modal dialogs |
-| Dropdown | @radix-ui/react-dropdown-menu 2.1 | Dropdown menus |
-| Select | @radix-ui/react-select 2.1 | Select inputs |
-| Tabs | @radix-ui/react-tabs 1.1 | Tab navigation |
-| Toast | @radix-ui/react-toast 1.2 | Notifications |
-| Switch | @radix-ui/react-switch 1.1 | Toggle switches |
-| Scroll Area | @radix-ui/react-scroll-area 1.2 | Custom scroll containers |
-| Data Fetching | TanStack Query 5.0 | Server state management |
-| Virtual Lists | @tanstack/react-virtual 3.11 | Virtualized rendering for large lists |
-| Routing | React Router 7.0 | Page navigation |
-| Icons | lucide-react 0.469 | Icon library |
-| CSS Framework | Tailwind CSS 3.4 | Utility-first styling |
-| CSS Utilities | tailwind-merge 2.6, clsx 2.1, class-variance-authority 0.7 | Class merging and variants |
+## Core Runtime Dependencies
 
-## Docker Infrastructure
+| Dependency | Version | Purpose |
+|-----------|---------|---------|
+| Node.js | 20+ LTS | Production container runtime (`node dist/index.js`) |
+| TypeScript | 5.x | Language; strict mode enforced |
+| @anthropic-ai/claude-agent-sdk | 0.2.x | AI agent execution (one SDK instance per agent) |
+| @modelcontextprotocol/sdk | 1.8.x | In-process MCP server for ~22 built-in tools |
+| better-sqlite3 | 9.x | SQLite driver (WAL mode, single-writer) |
+| drizzle-orm | 0.41.x | SQLite persistence layer |
+| drizzle-kit | 0.30.x | Schema migrations and introspection |
+| ws | 8.x | WebSocket connections (hub-and-spoke topology) |
+| pino | 9.x | Structured JSON logging to stdout |
+| zod | 3.x | Runtime schema validation for messages and configs |
+| Fastify | 5.x | REST API server |
+| @fastify/websocket | 11.x | Fastify WebSocket integration |
+| @fastify/cors | 10.x | Cross-origin request handling |
+| @fastify/static | 8.x | Serve embedded React SPA |
+| dockerode | 4.x | Container lifecycle management (sibling containers) |
+| yaml | 2.x | YAML config file parsing |
+| chokidar | 4.x | Config and skill file live-reload (hot-reload) |
+| uuid | 11.x | UUID generation for TIDs, AIDs |
+| argon2 | 0.43.x | Master key derivation (AES-256-GCM) |
+| async-mutex | 0.5.x | Mutual exclusion for concurrent operations |
+| node-cron | 3.x | Cron-based trigger scheduling |
 
-### Images
+## Channel Adapters
 
-Single unified image, MCP-capable (Node.js + Python pre-installed):
+| Dependency | Version | Purpose |
+|-----------|---------|---------|
+| discord.js | 14.x | Discord channel adapter |
+| baileys | 6.x | WhatsApp channel adapter |
 
-| Image | Base | Contents |
-|-------|------|----------|
-| `openhive` | `node:22-bookworm-slim` + Python 3 + pip + uvx | Compiled JS + production deps. `OPENHIVE_IS_ROOT=true` enables channels, DB, API, web portal |
+## Web Portal
 
-Containers contain **only compiled code** -- no TypeScript source, no devDependencies. Multi-stage Docker builds enforce this.
+Monitoring and configuration SPA embedded in the root container. No AI functionality in the frontend.
 
-### Build Process
+| Dependency | Version | Purpose |
+|-----------|---------|---------|
+| React | 18.x | UI framework |
+| TypeScript | 5.x | Type safety |
+| Vite | 6.x | Dev server and production bundler |
+| shadcn/ui (Radix primitives) | -- | Component library (dialog, dropdown, select, tabs, toast, switch, scroll area) |
+| TanStack Query | 5.x | Server state management and data fetching |
+| @tanstack/react-virtual | 3.x | Virtualized rendering for large lists |
+| React Router | 7.x | Page navigation |
+| lucide-react | 0.469.x | Icon library |
+| Tailwind CSS | 3.x | Utility-first styling |
+| tailwind-merge, clsx, class-variance-authority | -- | CSS class merging and variants |
 
-Single multi-stage build from one `Dockerfile`:
+---
 
-1. **builder** (`node:22-bookworm-slim`): installs bun 1.3, compiles TypeScript to JS via `tsc`, builds React SPA
-2. **final** (`node:22-bookworm-slim`): copies compiled JS + production node_modules + web SPA. Installs Python 3 (pip + venv), curl, uvx, Claude Code CLI
+## Development Dependencies
 
-The following diagram shows the full build pipeline from source to running containers:
+| Dependency | Version | Purpose |
+|-----------|---------|---------|
+| Bun | 1.3+ | Package management, script execution, test runner |
+| vitest | 3.x | Test framework (backend and web) |
+| @vitest/coverage-v8 | 3.x | Code coverage reporting |
+| @testing-library/react | 16.x | React component testing |
+| @testing-library/jest-dom | 6.x | DOM assertion matchers |
+| jsdom | 26.x | DOM simulation for web tests |
+| Playwright | 1.50.x | End-to-end browser tests |
+| ESLint | 8.x | Code quality linting |
+| @typescript-eslint | 8.x | TypeScript-specific linting rules |
+| pino-pretty | 13.x | Human-readable log output (dev only) |
 
-```mermaid
-graph LR
-    TS["TypeScript Source"]
-    React["React Source"]
-    TSC["tsc compile"]
-    Vite["Vite build"]
-    JS["Compiled JS"]
-    SPA["SPA Bundle"]
-    Docker["Docker Multi-Stage"]
-    Base["node:22-bookworm-slim\n+ Python 3 + Claude CLI"]
-    Image["openhive image"]
-    Root["Root Container\n(OPENHIVE_IS_ROOT=true)"]
-    NonRoot["Non-Root Containers"]
+---
 
-    TS --> TSC --> JS
-    React --> Vite --> SPA
-    JS --> Docker
-    SPA --> Docker
-    Docker --> Base --> Image
-    Image --> Root
-    Image --> NonRoot
-```
+## Infrastructure
 
-### Container Architecture
+### Docker
 
-```
-All containers run the same openhive image.
+| Component | Version | Purpose |
+|-----------|---------|---------|
+| Docker Engine | 24+ | Container runtime |
+| Docker Compose | 2.x | Multi-container orchestration |
 
-Root container (OPENHIVE_IS_ROOT=true)
-  - Runs as root — needs volume + Docker socket access
-  - Same unified orchestrator as non-root, plus:
-    - Channels (Discord, WhatsApp, etc.)
-    - Database (SQLite via Drizzle ORM)
-    - REST API (Fastify)
-    - Web portal (embedded React SPA)
-    - WebSocket hub server
-    - Docker socket (spawns all containers)
-  - Mounts: .run/workspace/ → /app/workspace, data/ → /app/data/
+Single unified image built from a multi-stage `Dockerfile`:
 
-Non-root containers
-  - Run as 'node' user with sudo NOPASSWD (no security prompts)
-  - Workspace mounted at fixed /app/workspace (team's workspace subtree)
-  - Same unified orchestrator manages agent SDK instances
-  - WebSocket client connects to root (hub-and-spoke)
-  - Forward events and logs to root via WebSocket
-  - MCP-capable: npx + uvx available for 3rd-party MCP servers
-  - Request child team creation via SDK tool → WS → root orchestrator
-```
+1. **Builder stage** (`node:22-bookworm-slim`): installs Bun, compiles TypeScript via `tsc`, builds React SPA via Vite.
+2. **Final stage** (`node:22-bookworm-slim`): compiled JS + production `node_modules` + SPA bundle. Installs Python 3 (pip + venv), curl, uvx, Claude Code CLI.
+
+Containers contain only compiled code -- no TypeScript source, no devDependencies.
+
+For container architecture, networking, and lifecycle details, see [[Control-Plane]].
+
+### Database
+
+SQLite via `better-sqlite3` in WAL mode. Single-writer invariant enforced -- only the root container writes to the database. See [[Design-Rules]] for the single-writer constraint and [[Database-Schema]] for table definitions.
 
 ### Networking
 
-Hub-and-spoke topology: all containers connect to root via WebSocket over a Docker bridge network (`openhive-network`). No direct container-to-container communication -- all traffic routes through root's WebSocket hub. Root routes messages between containers based on the org chart hierarchy.
+Hub-and-spoke topology over a Docker bridge network (`openhive-network`). All containers connect to root via WebSocket. No direct container-to-container communication (ICC disabled). See [[WebSocket-Protocol]] for the wire protocol.
 
-## Testing
-
-| Component | Technology | Purpose |
-|-----------|-----------|---------|
-| Test Framework | vitest 3.0 | All packages (backend, web) |
-| Coverage | @vitest/coverage-v8 3.0 | Code coverage reporting |
-| React Testing | @testing-library/react 16.0 | Component testing |
-| DOM Assertions | @testing-library/jest-dom 6.0 | DOM matchers |
-| Browser Testing | jsdom 26.0 | DOM simulation for web tests |
-| E2E Testing | Playwright 1.50 | End-to-end browser tests (web) |
-| Linting | eslint 8.57 | Code quality (all packages) |
-| TypeScript ESLint | @typescript-eslint 8.0 | TypeScript-specific linting rules |
-| React Linting | eslint-plugin-react-hooks 5.0, eslint-plugin-react-refresh 0.4 | React-specific linting |
-
-Tests use manual test doubles (no mocking library). All interfaces have stub implementations that the TypeScript compiler verifies against the full interface contract.
-
-## Communication Protocol
-
-**WebSocket** is the single communication mechanism between the root container and all other containers (hub-and-spoke).
-
-```
-Root container (Fastify + @fastify/websocket server)
-  |  WebSocket (JSON messages, persistent, bidirectional)
-Non-root container (ws client)
-  |  Internal process management
-Agent SDK instances (one per agent)
-```
-
-See [[WebSocket Protocol]] for full protocol specification.
+---
 
 ## Provider Model
 
-**Anthropic-protocol compatible only.** All AI providers must speak the Anthropic API protocol.
+Anthropic-protocol compatible only. All AI providers must speak the Anthropic API protocol.
 
-The Claude Agent SDK accepts these environment variables for model selection:
-- `CLAUDE_CODE_OAUTH_TOKEN` -- OAuth token (type: `oauth`)
-- `ANTHROPIC_API_KEY` -- API key (type: `anthropic_direct`)
-- `ANTHROPIC_BASE_URL` -- API endpoint URL
-- `ANTHROPIC_DEFAULT_MODEL` -- default model (set based on agent's `model_tier`)
-- `ANTHROPIC_DEFAULT_HAIKU_MODEL` -- model name for haiku-tier tasks
-- `ANTHROPIC_DEFAULT_SONNET_MODEL` -- model name for sonnet-tier tasks
-- `ANTHROPIC_DEFAULT_OPUS_MODEL` -- model name for opus-tier tasks
+Skills specify a model tier (`haiku`, `sonnet`, `opus`). Providers map tiers to actual model names. Non-Anthropic models can be used via compatible API proxies.
 
-Skills specify a tier (`haiku`, `sonnet`, `opus`). Providers map tiers to actual model names. This allows non-Anthropic models via compatible API proxies.
+Key environment variables for model configuration:
+
+| Variable | Purpose |
+|----------|---------|
+| `ANTHROPIC_API_KEY` | API key |
+| `ANTHROPIC_BASE_URL` | API endpoint URL |
+| `ANTHROPIC_DEFAULT_MODEL` | Default model (set by agent's `model_tier`) |
+| `ANTHROPIC_DEFAULT_HAIKU_MODEL` | Model name for haiku-tier tasks |
+| `ANTHROPIC_DEFAULT_SONNET_MODEL` | Model name for sonnet-tier tasks |
+| `ANTHROPIC_DEFAULT_OPUS_MODEL` | Model name for opus-tier tasks |
+
+---
 
 ## Build Commands
 
@@ -185,3 +136,16 @@ bun run test           # Run all tests (backend + web)
 bun run lint           # Run linters (eslint across all packages)
 bun run docker         # Build openhive image + start via docker compose
 ```
+
+---
+
+## Cross-References
+
+| Topic | Page |
+|-------|------|
+| System architecture and dispatch chain | [[Architecture]] |
+| Control plane, containers, and networking | [[Control-Plane]] |
+| Built-in MCP tools (~22) | [[MCP-Tools]] |
+| Design invariants and constraints | [[Design-Rules]] |
+| Testing framework and patterns | [[Testing-Standards]] |
+| WebSocket wire protocol | [[WebSocket-Protocol]] |

@@ -1,43 +1,44 @@
-### [Home](Home)
+[[Home]]
 
 ---
 
-### Core
+**Concepts**
+
 - [[Vision]]
-- [[Glossary]]
+- [[Agent-as-Feature]]
+- [[Self-Evolution]]
 
-### Architecture
+---
+
+**Architecture**
+
 - [[Architecture]]
-- [[Docker and Containers]]
-- [[Communication Patterns]]
+- [[Extensibility]]
+- [[Design-Rules]]
+- [[Architecture-Decisions]]
 
-### Features
-- [[Built-in Tools]]
-- [[Skills]]
-- [[Agent Memory]]
-- [[Proactive Behavior]]
-- [[Trigger System]]
+---
 
-### Rules & Decisions
-- [[Design Rules]]
-- [[Architecture Decisions]]
+**Skills & Tools**
 
-### Specifications
-- [[Configuration Schemas]]
-- [[Core Interfaces]]
-- [[WebSocket Protocol]]
-- [[Database Schema]]
+- [[Skill-Standards]]
+- [[MCP-Tools]]
+- [[Self-Developing-Integrations]]
+- [[Plugin-System]]
 
-### Flows
-- [[Process Flows]]
+---
 
-### Infrastructure
-- [[Technology Stack]]
-- [[Logging]]
+**Infrastructure**
 
-### Reference
-- [[Testing Standards]]
-- [[Reference Patterns]]
+- [[Control-Plane]]
+- [[WebSocket-Protocol]]
+- [[Configuration-Schemas]]
+- [[Database-Schema]]
 
-### Roadmap
-- [[Future Features]]
+---
+
+**Reference**
+
+- [[Testing-Standards]]
+- [[Glossary]]
+- [[Technology-Stack]]

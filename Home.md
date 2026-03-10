@@ -1,34 +1,56 @@
-# OpenHive
+# OpenHive Framework
 
-Personal AI agent orchestration platform. See [[Vision]] for the full description.
+**Skill-centric AI agent orchestration.**
 
-## Quick Start by Role
+---
 
-**Understanding the system:**
-[[Vision]] → [[Architecture]] → [[Design Rules]]
+> **Core shift (v2):** "LLM decides (guided by skills), code provides I/O + guardrails."
 
-**Configuring OpenHive:**
-[[Configuration Schemas]] → [[Technology Stack]]
+The framework inverts the traditional approach: instead of hard-coded control flow driving an LLM, the LLM drives execution through declarative skill definitions while deterministic code handles tool I/O, validation, and safety boundaries.
 
-**Learning the features:**
-[[Built-in Tools]] · [[Skills]] · [[Agent Memory]] · [[Proactive Behavior]] · [[Trigger System]]
+---
 
-**Implementing/contributing:**
-[[Core Interfaces]] → [[Database Schema]] → [[Process Flows]] → [[Testing Standards]]
+## Architecture at a Glance
 
-**Reference:**
-[[WebSocket Protocol]] · [[Glossary]] · [[Architecture Decisions]] · [[Reference Patterns]]
+```
++-----------------------------------------+
+|              SKILLS LAYER               |
+|  Declarative definitions, prompts,      |
+|  routing rules, capability metadata     |
++-----------------------------------------+
+|            MCP TOOLS LAYER              |
+|  Standardized tool interfaces, schema   |
+|  validation, self-developing bridges    |
++-----------------------------------------+
+|         INFRASTRUCTURE LAYER            |
+|  Control plane, WebSocket protocol,     |
+|  database, configuration, auth          |
++-----------------------------------------+
+```
+
+**Skills** declare what the agent can do. **MCP Tools** provide the standardized interface for how it interacts with the world. **Infrastructure** ensures reliable, observable execution underneath.
+
+---
+
+## Reading Paths
+
+| Path | Start here | Then read |
+|---|---|---|
+| **Concepts** | [[Vision]] | [[Agent-as-Feature]], [[Self-Evolution]] |
+| **Architecture** | [[Architecture]] | [[Extensibility]], [[Design-Rules]], [[Architecture-Decisions]] |
+| **Skills & Tools** | [[Skill-Standards]] | [[MCP-Tools]], [[Self-Developing-Integrations]], [[Plugin-System]] |
+| **Infrastructure** | [[Control-Plane]] | [[WebSocket-Protocol]], [[Configuration-Schemas]], [[Database-Schema]] |
+| **Reference** | [[Glossary]] | [[Technology-Stack]], [[Testing-Standards]] |
+
+---
 
 ## All Pages
 
-| Category | Pages |
-|----------|-------|
-| Core | [[Vision]], [[Glossary]] |
-| Architecture | [[Architecture]], [[Docker and Containers]], [[Communication Patterns]] |
-| Features | [[Built-in Tools]], [[Skills]], [[Agent Memory]], [[Proactive Behavior]], [[Trigger System]] |
-| Rules | [[Design Rules]], [[Architecture Decisions]] |
-| Specs | [[Configuration Schemas]], [[Core Interfaces]], [[WebSocket Protocol]], [[Database Schema]] |
-| Flows | [[Process Flows]] |
-| Infrastructure | [[Technology Stack]], [[Logging]] |
-| Reference | [[Testing Standards]], [[Reference Patterns]] |
-| Roadmap | [[Future Features]] |
+| Section | Pages |
+|---|---|
+| **Navigation** | [[Home]], [[_Sidebar]] |
+| **Concepts** | [[Vision]], [[Agent-as-Feature]], [[Self-Evolution]] |
+| **Architecture** | [[Architecture]], [[Extensibility]], [[Design-Rules]], [[Architecture-Decisions]] |
+| **Skills & Tools** | [[Skill-Standards]], [[MCP-Tools]], [[Self-Developing-Integrations]], [[Plugin-System]] |
+| **Infrastructure** | [[Control-Plane]], [[WebSocket-Protocol]], [[Configuration-Schemas]], [[Database-Schema]] |
+| **Reference** | [[Testing-Standards]], [[Glossary]], [[Technology-Stack]] |

@@ -1,4 +1,4 @@
-# OpenHive - Testing Standards
+# Testing Standards
 
 ## Principles
 
@@ -7,6 +7,8 @@
 3. **Phase gate tests** -- each development phase ends with an integration test proving the phase works end-to-end with all prior phases.
 4. **No testing debt** -- a phase is not complete until its tests pass. Do not move to the next phase with failing or missing tests.
 5. **Test real logic, not mocks** -- tests must validate actual behavior. A test that only verifies a mock was called correctly is a tautological test and has no value.
+
+---
 
 ## Coverage Requirements
 
@@ -76,15 +78,17 @@ export default defineConfig({
 });
 ```
 
+---
+
 ## Test File Naming and Location
 
 Test files are **co-located** next to their source files with the suffix `.test.ts`:
 
 ```
-backend/src/
+src/
   api/
     handlers.ts
-    handlers.test.ts        # Tests for handlers.ts
+    handlers.test.ts
     middleware.ts
     middleware.test.ts
   store/
@@ -100,9 +104,11 @@ backend/src/
     redaction.test.ts
 ```
 
+---
+
 ## Interface-First Design
 
-Every external dependency and every cross-package boundary must be behind an interface. All interfaces live in `backend/src/domain/interfaces.ts`. Tests create manual mock objects that implement these interfaces using `vi.fn()`:
+Every external dependency and every cross-package boundary must be behind an interface. All interfaces live in `src/domain/interfaces.ts`. Tests create manual mock objects that implement these interfaces using `vi.fn()`:
 
 ```typescript
 // --- Interface (domain/interfaces.ts) ---
@@ -128,9 +134,11 @@ function makeMockRuntime(): ContainerRuntime {
 }
 ```
 
-**Where interfaces live:** `backend/src/domain/interfaces.ts` -- all interfaces for the backend in one file.
+**Where interfaces live:** `src/domain/interfaces.ts` -- all interfaces for the backend in one file.
 
 **Mock generation:** Manual factory functions using `vi.fn()`. No mock-generation libraries (no mockery, no automock). Every test file defines its own `makeMock*()` helpers.
+
+---
 
 ## Test Patterns
 
@@ -397,6 +405,216 @@ function makeEntry(overrides: Partial<LogEntry> = {}): LogEntry {
 }
 ```
 
+---
+
+## Testing Integration Configs
+
+Integration configurations created via the [[Self-Developing-Integrations]] pattern require their own test discipline. These tests validate the staged lifecycle: propose, validate, smoke test, approve, activate.
+
+### Schema validation tests
+
+Every integration config must pass Zod schema validation before it reaches the smoke test stage. Test the schema layer independently:
+
+```typescript
+import { integrationConfigSchema } from '../domain/schemas.js';
+
+describe('integration config schema', () => {
+  it('rejects config missing required fields', () => {
+    const result = integrationConfigSchema.safeParse({ name: 'slack' });
+    expect(result.success).toBe(false);
+  });
+
+  it('accepts a valid config matching the canonical schema', () => {
+    const result = integrationConfigSchema.safeParse({
+      name: 'slack-notifications',
+      version: '1.0',
+      auth: { type: 'bearer', token_env: 'SLACK_BOT_TOKEN' },
+      endpoints: {
+        post_message: {
+          method: 'POST',
+          url: 'https://slack.com/api/chat.postMessage',
+          headers: {
+            Authorization: 'Bearer {{auth.token}}',
+            'Content-Type': 'application/json',
+          },
+          body: {
+            channel: '{{params.channel}}',
+            text: '{{params.text}}',
+          },
+          timeout: '10s',
+          retry: { max_attempts: 3, backoff: 'exponential' },
+        },
+      },
+      rate_limit: { requests_per_minute: 30 },
+      allowed_domains: ['slack.com', 'api.slack.com'],
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects config missing required fields (version, endpoints, allowed_domains)', () => {
+    const result = integrationConfigSchema.safeParse({
+      name: 'slack-notifications',
+      auth: { type: 'bearer', token_env: 'SLACK_BOT_TOKEN' },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects unknown auth types', () => {
+    const result = integrationConfigSchema.safeParse({
+      name: 'slack-notifications',
+      version: '1.0',
+      auth: { type: 'magic', token_env: 'SLACK_BOT_TOKEN' },
+      endpoints: {
+        post_message: {
+          method: 'POST',
+          url: 'https://slack.com/api/chat.postMessage',
+        },
+      },
+      allowed_domains: ['slack.com'],
+    });
+    expect(result.success).toBe(false);
+  });
+});
+```
+
+### Smoke tests in sandbox
+
+Integration smoke tests run inside an isolated container to prevent credential leakage or network access beyond the target endpoint. Test that the smoke test harness enforces isolation:
+
+```typescript
+describe('integration smoke test runner', () => {
+  it('runs test in sandboxed container', async () => {
+    const runtime = makeMockRuntime();
+    const runner = new IntegrationTestRunner(runtime);
+
+    await runner.smokeTest('integration-123', validConfig);
+
+    expect(runtime.createContainer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        networkMode: 'none', // No network except explicit allowlist
+      }),
+    );
+  });
+
+  it('returns failure on timeout', async () => {
+    const runtime = makeMockRuntime();
+    runtime.inspectContainer.mockResolvedValue({
+      id: 'cid', name: 'test', state: 'exited', exitCode: 1,
+    });
+    const runner = new IntegrationTestRunner(runtime);
+
+    const result = await runner.smokeTest('integration-123', validConfig);
+    expect(result.success).toBe(false);
+  });
+});
+```
+
+### Staged lifecycle tests
+
+Test that integration state transitions follow the full lifecycle (propose, validate, smoke test, approve, activate) and reject invalid transitions. The approval gate is a human-in-the-loop step that must occur between smoke test and activation (see [[Self-Developing-Integrations]]):
+
+```typescript
+describe('integration lifecycle', () => {
+  it('follows propose -> validate -> smoke test -> approve -> activate', async () => {
+    // 1. Propose: LLM generates config, submitted via create_integration
+    const integration = await createIntegration(validConfig);
+    expect(integration.status).toBe('proposed');
+
+    // 2. Validate: deterministic schema + allowed-domains + auth checks
+    await validateIntegration(integration.id);
+    expect((await getIntegration(integration.id)).status).toBe('validated');
+
+    // 3. Smoke Test: sandboxed execution via test_integration
+    await smokeTestIntegration(integration.id);
+    expect((await getIntegration(integration.id)).status).toBe('tested');
+
+    // 4. Approve: human-in-the-loop gate -- user reviews config and test results
+    await approveIntegration(integration.id);
+    expect((await getIntegration(integration.id)).status).toBe('approved');
+
+    // 5. Activate: config written to workspace, registered with control plane
+    await activateIntegration(integration.id);
+    expect((await getIntegration(integration.id)).status).toBe('active');
+  });
+
+  it('rejects activation without approval (skipping the approval gate)', async () => {
+    const integration = await createIntegration(validConfig);
+    await validateIntegration(integration.id);
+    await smokeTestIntegration(integration.id);
+
+    // Attempting to activate without approval must fail
+    await expect(activateIntegration(integration.id)).rejects.toThrow(
+      /must be approved before activation/,
+    );
+  });
+
+  it('rejects approval of untested integration', async () => {
+    const integration = await createIntegration(validConfig);
+    await validateIntegration(integration.id);
+
+    // Attempting to approve without a smoke test must fail
+    await expect(approveIntegration(integration.id)).rejects.toThrow(
+      /must be tested before approval/,
+    );
+  });
+
+  it('returns to proposed status when approval is rejected', async () => {
+    const integration = await createIntegration(validConfig);
+    await validateIntegration(integration.id);
+    await smokeTestIntegration(integration.id);
+
+    await rejectIntegration(integration.id, 'Endpoint URL needs fixing');
+    expect((await getIntegration(integration.id)).status).toBe('proposed');
+  });
+});
+```
+
+---
+
+## Testing Built-In Tools
+
+The ~22 built-in [[MCP-Tools]] are tested through the interface boundary. Each tool handler is a function that receives validated parameters and returns a result. Tool tests exercise the handler directly without going through the MCP protocol layer.
+
+The v2 tool set:
+
+| Category | Tools |
+|----------|-------|
+| Container | `spawn_container`, `stop_container`, `list_containers` |
+| Team | `create_team`, `create_agent` |
+| Task | `create_task`, `dispatch_subtask`, `update_task_status` |
+| Messaging | `send_message` |
+| Orchestration | `escalate` |
+| Memory | `save_memory`, `recall_memory` |
+| Integration | `create_integration`, `test_integration`, `activate_integration` |
+| Secrets | `get_credential`, `set_credential` |
+| Query | `get_team`, `get_task`, `get_health`, `inspect_topology` |
+| Events | `register_webhook` |
+
+Tool handler tests follow the same interface-first pattern: inject mock stores and runtimes, call the handler, assert the result and side effects.
+
+```typescript
+describe('create_team tool handler', () => {
+  it('creates team and returns slug', async () => {
+    const configLoader = makeMockConfigLoader(defaultConfig);
+    const handler = createTeamHandler(configLoader);
+
+    const result = await handler({
+      slug: 'backend',
+      leader_aid: 'aid-lead-abc123',
+      purpose: 'Backend services',
+    });
+
+    expect(result.slug).toBe('backend');
+    expect(configLoader.saveTeam).toHaveBeenCalledWith(
+      'backend',
+      expect.objectContaining({ slug: 'backend' }),
+    );
+  });
+});
+```
+
+---
+
 ## Running Tests
 
 ```bash
@@ -417,6 +635,8 @@ npx vitest run -t "creates a task"
 ```
 
 **Important:** Use `npx vitest run`, not `bun test`. The vitest runner handles TypeScript compilation, module mocking, and coverage collection.
+
+---
 
 ## React Testing Patterns
 
@@ -448,6 +668,8 @@ test('navigate to teams page and see org chart', async ({ page }) => {
 });
 ```
 
+---
+
 ## Phase Gate Tests
 
 Each phase must have an integration test that proves the entire phase works end-to-end with all prior phases. Phase gates are the minimum bar -- they do not replace unit tests.
@@ -463,14 +685,30 @@ Each phase must have an integration test that proves the entire phase works end-
 
 Phase gate tests use **real implementations** where possible (real SQLite, real HTTP server, real WebSocket) but **mock external dependencies** (Docker API, Claude Agent SDK, Discord/WhatsApp). The Claude Agent SDK mock returns canned responses.
 
+---
+
 ## What NOT to Test
 
-- **Don't test mocked behavior** -- if your test only verifies that a mock was called, it proves nothing about correctness
-- **Don't test standard library internals** -- don't test that `JSON.stringify()` works
-- **Don't test trivial getters/setters** -- if it is a one-line field access, skip it
-- **Don't test configuration constants** -- port numbers, default values (test the validation logic instead)
+- **Don't test mocked behavior** -- if your test only verifies that a mock was called, it proves nothing about correctness.
+- **Don't test standard library internals** -- don't test that `JSON.stringify()` works.
+- **Don't test trivial getters/setters** -- if it is a one-line field access, skip it.
+- **Don't test configuration constants** -- port numbers, default values (test the validation logic instead).
+
+---
 
 ## Open Questions
 
 - **Container lifecycle in E2E tests:** Do we start/stop real Docker containers in phase gate tests, or mock the Docker API? Real containers are slower but higher confidence. Recommendation: mock in CI, real in local dev with a `--skip-docker` flag.
 - **Web portal Playwright test data:** Use API fixtures or seed the database directly? Recommendation: seed DB directly for speed, test API separately in backend tests.
+
+---
+
+## Cross-References
+
+| Topic | Page |
+|-------|------|
+| Built-in tools (~22) and tool scope by role | [[MCP-Tools]] |
+| Self-developing integrations and staged lifecycle | [[Self-Developing-Integrations]] |
+| Design invariants tested as assertions | [[Design-Rules]] |
+| Technology stack and test dependencies | [[Technology-Stack]] |
+| Database tables tested in store tests | [[Database-Schema]] |
