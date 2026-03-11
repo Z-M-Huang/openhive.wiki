@@ -16,7 +16,7 @@ sequenceDiagram
 
     R->>D: Create container (env: one-time WS token)
     D->>C: Start container
-    C->>R: HTTP upgrade (?team=tid&token=token)
+    C->>R: HTTP upgrade (?token=token&team=tid)
     R->>R: Validate token (single-use, 5-min TTL)
     R->>C: 101 Switching Protocols
     R->>C: container_init (config, agents, secrets)
@@ -40,7 +40,7 @@ sequenceDiagram
 
 1. **Spawn** -- Root creates a team container via Docker API (dockerode). Mounts: workspace (rw), config (ro). Network: `openhive-network`. The one-time WS auth token is the only secret passed as an env var.
 
-2. **Connect** -- Container connects to `ws://openhive:8080/ws/container?team=<tid>&token=<token>`. Root validates the token during the HTTP upgrade handshake -- rejected before any WS frames if invalid.
+2. **Connect** -- Container connects to `ws://openhive:8080/ws/container?token=<token>&team=<tid>`. Root validates the token during the HTTP upgrade handshake -- rejected before any WS frames if invalid.
 
 3. **Initialize** -- Root sends `container_init` with team config, agent definitions, resolved provider credentials, MCP server configs, and secrets.
 
@@ -79,7 +79,7 @@ On root restart, all previously issued tokens are invalidated. Reconnecting cont
 
 ## Message Envelope
 
-Every WebSocket message is a JSON object with two fields: `type` (discriminator) and `data` (typed payload). The wire protocol uses **snake_case**; the codebase uses camelCase internally and converts at the boundary via `toWireFormat()` / `parseMessage()`.
+Every WebSocket message is a JSON object with two fields: `type` (discriminator) and `data` (typed payload). Wire protocol message types and their top-level fields use **snake_case**. Nested domain types (`AgentInitConfig`, `ResolvedProvider`) currently retain camelCase from `domain/interfaces.ts`; wire-specific snake_case conversion will be added in L4 implementation. `toWireFormat()` and `parseMessage()` perform serialization and structural validation only.
 
 ```typescript
 type WSMessage = RootToContainerMessage | ContainerToRootMessage;
