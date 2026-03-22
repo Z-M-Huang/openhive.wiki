@@ -1,0 +1,191 @@
+# Self-Evolution
+
+Agents can propose changes to their own rules, skills, and subagent definitions. This is the mechanism by which the system improves over time without human intervention for every change.
+
+> This page covers rule governance and the self-evolution protocol. For the overall rule system, see [[Rules-Architecture]]. For skill files, see [[Skills]]. For subagent definitions, see [[Subagents]].
+
+---
+
+## Rule Governance
+
+Not all rules are equal. Different rule types have different modification policies.
+
+### Modification Permissions
+
+| Rule Type | Who Can Modify | Approval Required |
+|---|---|---|
+| `/data/rules/global/*.md` | Admin only | Admin approval (out-of-band) |
+| `/data/main/org-rules/*.md` | Main agent (with approval) | Governance hook validates |
+| `/data/teams/{name}/org-rules/*.md` | Team orchestrator (with approval) | Governance hook validates; affects all descendants |
+| `/data/teams/{name}/team-rules/*.md` | Team orchestrator (with approval) | Governance hook validates; team-scoped impact |
+| `/data/teams/{name}/skills/*.md` | Team orchestrator (with approval) | Governance hook validates |
+| `/data/teams/{name}/subagents/*.md` | Team orchestrator (with approval) | Governance hook validates |
+
+### Governance Hooks
+
+Rule governance is enforced by SDK hooks (~100 lines of TypeScript). When an agent attempts to write to a rule file, the hook:
+
+1. **Identifies the file type** based on its path (global, org-rule, team-rule, skill, subagent).
+2. **Checks authorization.** Is this agent allowed to modify this type of file?
+3. **Validates scope.** A team can only modify files in its own directories. It cannot modify a parent's org-rules or a sibling's team-rules.
+4. **Logs the change.** Every rule modification is logged with the team name, file path, and a summary of the change.
+5. **Blocks or allows** the write based on the above checks.
+
+### What Governance Protects
+
+- A child team cannot modify its parent's org-rules (those cascade down and affect other teams)
+- No team can modify global rules (admin-only)
+- A team cannot modify another team's rules (scope boundary)
+- All rule modifications are audited
+
+### What Governance Allows
+
+- A team can modify its own `team-rules/`, `skills/`, and `subagents/` (with logging)
+- A team can modify its own `org-rules/` (with logging -- this affects descendants)
+- Agents can propose modifications through the self-evolution protocol (see below)
+
+---
+
+## Evolution Flow
+
+```
+1. DETECT    Agent encounters a problem or inefficiency
+                |
+2. PROPOSE   Agent drafts a specific change (before/after)
+                |
+3. VALIDATE  Governance hooks check authorization and scope
+                |
+4. APPLY     If approved, the change is written to the rule file
+                |
+5. MONITOR   Agent observes outcomes; reverts if results are worse
+```
+
+### Step Details
+
+**1. Detect.** The agent notices a problem during normal work. Examples:
+- A skill's steps are outdated (a command no longer works)
+- A rule conflicts with observed requirements
+- A procedure is missing a step that the agent keeps adding manually
+
+**2. Propose.** The agent formulates a specific change. The proposal includes:
+- Which file to modify
+- The current content (relevant section)
+- The proposed new content
+- Why the change is needed
+
+**3. Validate.** The governance hook checks:
+- Is this agent authorized to modify this file type?
+- Is the file within this agent's scope?
+- Is the change logged for audit?
+
+For org-rules changes (which affect descendants), the governance hook may require escalation to a parent for approval, depending on configuration.
+
+**4. Apply.** The agent writes the change using the standard Edit tool. The governance hook logs the modification.
+
+**5. Monitor.** After applying, the agent observes whether the change improves outcomes. If results degrade, the agent can revert the change and log what went wrong in its memory.
+
+### Skill Revisions Follow the Same Flow
+
+Skills evolve through the same detect-propose-validate-apply-monitor cycle. An agent using a skill notices a problem (step fails, output is wrong), proposes a fix to the skill file, and the governance hook validates the modification.
+
+Because skills are separate from agent identity, a skill revision benefits all agents that reference it without requiring changes to their subagent definitions.
+
+### Constraints on Self-Evolution
+
+- Agents cannot bypass governance hooks. The hooks are code-enforced (TypeScript), not rule-enforced.
+- Global rules cannot be modified by agents. Only admins can change global rules.
+- Self-evolution changes are always logged. The audit trail shows who changed what, when, and why.
+- If an agent's proposed change is rejected by the governance hook, the agent receives an error explaining why. It can escalate to its parent if it believes the change is necessary.
+
+---
+
+## SDK Capability Reference Rule
+
+The following is an example of the `sdk-capabilities.md` global rule. Its purpose is to document what the Claude Agent SDK provides out of the box, so agents do not reinvent built-in features or request capabilities they already have.
+
+This rule lives at `/data/rules/global/sdk-capabilities.md` and is loaded into every agent's `systemPrompt`.
+
+```markdown
+# SDK Capabilities Reference
+
+This documents the tools and features available to you through the Claude Agent
+SDK. Do not build custom solutions for problems these features already solve.
+
+## Built-in Tools
+
+You have access to these tools depending on your team's allowed_tools list:
+
+| Tool | Purpose |
+|---|---|
+| Read | Read file contents. Supports text, images, PDFs. |
+| Write | Create or overwrite a file. |
+| Edit | Make targeted string replacements in a file. Preferred over Write for modifications. |
+| Glob | Find files by name pattern. Fast, works at any codebase size. |
+| Grep | Search file contents by regex. Supports filtering by file type or glob. |
+| Bash | Execute shell commands. Output is captured and returned. |
+
+## Subagents
+
+You can delegate focused subtasks to your subagents. Subagents run within your
+session -- they are instant and share your tool access. Use them for tasks that
+benefit from a specialized perspective.
+
+To invoke a subagent, describe the task and specify which agent should handle it.
+The SDK routes it automatically based on the agents configured for your session.
+
+## MCP Servers
+
+Your session has access to specific MCP servers listed in your team config.
+Each MCP server provides additional tools. You can discover available tools
+by examining your tool list at the start of a session.
+
+Do NOT attempt to:
+- Start or stop MCP servers yourself
+- Connect to MCP servers not in your config
+- Access tools from MCP servers assigned to other teams
+
+## File System
+
+Your working directory (cwd) is set by the system. You can read and write files
+within your workspace. Attempting to access files outside your workspace will
+be blocked by enforcement hooks.
+
+Key directories:
+- Your workspace: where you do your work (cwd)
+- Your memory: persistent notes that survive session restarts
+- Shared directory: /data/shared/ for cross-team file exchange
+
+## Session Lifecycle
+
+Your session is managed by the Organization MCP Server. You do not need to
+manage your own lifecycle. Specifically:
+
+- You are spawned when work arrives for your team
+- You process tasks from your queue
+- You are shut down after an idle timeout
+- A fresh session is created for the next task
+
+Do NOT attempt to:
+- Prevent your own shutdown
+- Spawn other team sessions directly (use delegate_task through Org MCP)
+- Persist state in memory variables (use files -- your session is disposable)
+
+## Communication
+
+Use these Org MCP tools for communication:
+- delegate_task: Send work to a child team
+- escalate: Send an issue to your parent
+- send_message: Direct message to parent or child
+- get_status: Check on your child teams
+
+All communication goes through the org tree. You cannot message teams that are
+not your direct parent or children.
+
+## What You Do NOT Have
+
+- No internet access unless an MCP server provides it
+- No ability to install packages or modify the system
+- No access to other teams' workspaces, secrets, or rules
+- No ability to modify global rules
+- No persistent memory between sessions except through memory files
+```

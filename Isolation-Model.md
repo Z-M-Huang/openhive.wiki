@@ -1,0 +1,29 @@
+# Isolation Model
+
+OpenHive v3 uses **cooperative isolation within a trust boundary**. All teams run in the same process -- isolation is enforced by the SDK and Org MCP, not by OS-level mechanisms.
+
+This is an explicit design choice: the trust boundary is the container. Within it, isolation is cooperative and audited, not adversarial.
+
+## Isolation Mechanisms
+
+| Concern | Mechanism | Enforcement Point |
+|---|---|---|
+| File system boundaries | `cwd` per session | SDK `cwd` option + PreToolUse hook blocks path traversal |
+| Secret scoping | Secret refs resolved per team | Org MCP resolves from `/data/secrets/{team}.env` at spawn |
+| Tool access | Deny-by-default via `canUseTool` callback | SDK `canUseTool` checks each tool call against config.yaml `allowed_tools`; unlisted tools denied |
+| MCP server access | Scoped MCP servers per team | Only servers listed in team's config.yaml are attached |
+| Communication boundaries | Org tree validation | Org MCP enforces parent/child only for all messaging tools |
+| Behavioral constraints | Rules (systemPrompt per team) | Rule cascade loaded at spawn |
+| Shared data | Explicit `/data/shared/` directory | Teams must explicitly place files there; not in any team's cwd |
+| Credential protection | SecretString class + log transport scrubber | Defense in depth: class wrapping + transport-layer scrubbing + audit |
+
+## Defense in Depth
+
+Invariant enforcement uses three layers:
+
+1. **SDK hooks (PreToolUse / PostToolUse)** -- intercept tool calls before and after execution; block workspace escapes, audit timing
+2. **Tool handler validation** -- Org MCP tools validate caller identity, parent-child relationships, scope admission
+3. **Credential scrubbing** -- SDK `stderr` callback + Pino transport strip secret values from all output before it reaches any log sink
+4. **Post-execution audit** -- structured logging of all operations for review
+
+No single layer is trusted alone.
