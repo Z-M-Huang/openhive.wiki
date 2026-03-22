@@ -96,10 +96,14 @@ Container filesystem:
     +-- integration-config.tmpl
 
 /app/workspace/                           <- Mounted from host (read-write)
++-- team.yaml                             <- Team config (agents, system_prompt, coordinator_aid)
 +-- .claude/
-|   +-- agents/                           <- Team-specific agent definitions
+|   +-- agents/                           <- Agent definition files (<name>.md)
 |   +-- skills/                           <- Team-specific skills
-|   +-- CLAUDE.md                         <- Team instructions
+|   +-- CLAUDE.md                         <- SDK subprocess project context (tool catalog)
+|   +-- settings.json                     <- Allowed tools for Claude Agent SDK
++-- .credentials/                         <- Credential store (<key>.txt files)
++-- memory/                               <- Agent memory storage
 +-- work/                                 <- Working directory
 +-- integrations/                         <- Integration configs
 +-- plugins/
@@ -123,32 +127,44 @@ Workspaces are recursively nested under `.run/workspace/`. Each team's workspace
 ### Nested Workspace Layout
 
 ```
-.run/workspace/
+.run/workspace/                              <- Root workspace (recursive design — has team.yaml like all teams)
++-- team.yaml                                <- Root team config (system_prompt, coordinator_aid)
 +-- .claude/
 |   +-- agents/
 |   +-- skills/
+|   +-- CLAUDE.md
+|   +-- settings.json
++-- .credentials/                            <- Root credential store
 +-- work/
 +-- integrations/
 +-- plugins/
 |   +-- sinks/                               <- log sink plugins
 +-- teams/
 |   +-- team-a/
+|   |   +-- team.yaml
 |   |   +-- .claude/
 |   |   |   +-- agents/
 |   |   |   +-- skills/
+|   |   |   +-- CLAUDE.md
+|   |   |   +-- settings.json
+|   |   +-- .credentials/
 |   |   +-- work/
 |   |   +-- plugins/
 |   |   |   +-- sinks/
 |   |   +-- teams/
 |   |       +-- team-a1/                  <- sub-team of Team A
+|   |           +-- team.yaml
 |   |           +-- .claude/
 |   |           |   +-- agents/
 |   |           |   +-- skills/
+|   |           +-- .credentials/
 |   |           +-- work/
 |   +-- team-b/
+|       +-- team.yaml
 |       +-- .claude/
 |       |   +-- agents/
 |       |   +-- skills/
+|       +-- .credentials/
 |       +-- work/
 ```
 
@@ -156,7 +172,10 @@ Key properties:
 
 - Physical disk mirrors team hierarchy. Team A1's workspace is physically nested under Team A's workspace.
 - The main assistant creates sub-teams; workspaces nest under the parent's `teams/` directory.
-- Root workspace is the top level (`.run/workspace/`).
+- Root workspace is the top level (`.run/workspace/`). It has its own `team.yaml` — the same recursive pattern used by all team containers.
+- `team.yaml` contains `system_prompt` (orchestrator/coordinator instructions), `coordinator_aid`, and agent references.
+- Agent definition files (`.claude/agents/<name>.md`) are the source of truth for member system prompts. The `.md` file body is read at `container_init` time.
+- `.claude/CLAUDE.md` serves the SDK subprocess (project context and tool catalog) — it is separate from agent system prompts.
 - Parent teams can see child team files (Team A sees Team A1 at `/app/workspace/teams/team-a1/`).
 - Sibling teams cannot see each other (Team A cannot see Team B's workspace).
 
@@ -207,8 +226,10 @@ The TeamProvisioner handles workspace scaffolding. For each new team it creates:
 1. **Workspace directory** under the parent's `teams/` directory.
 2. **`.claude/` structure** with `agents/` and `skills/` subdirectories.
 3. **CLAUDE.md** generated from the `team-claude-md.tmpl` template, populated with team purpose, delegation instructions, and parent context.
-4. **Agent definitions** generated from the `agent-definition.tmpl` template for the initial member agents.
-5. **team.yaml** with team metadata (slug, parent, creation timestamp).
+4. **Agent definitions** (`.claude/agents/<name>.md`) with YAML frontmatter (aid, name, description, model, tools) and a body that serves as the agent's system prompt.
+5. **team.yaml** with team metadata (`slug`, `coordinator_aid`, `system_prompt`, agent references).
+6. **`.credentials/`** directory for the file-backed credential store.
+7. **`settings.json`** with allowed tools for the Claude Agent SDK subprocess.
 
 Workspace is isolated at the container level (INV-08). The team container can only see its own workspace mount.
 
@@ -295,6 +316,28 @@ When a team designates a coordinator (via `coordinator_aid` in `create_team` or 
 **Escalation routing.** When a member escalates, the control plane checks whether the member's team has a coordinator. If so, the escalation routes to the coordinator first. The coordinator can resolve the escalation (sending `escalation_response` back down) or re-escalate upward to the main assistant. If the team has no coordinator, escalations go directly to the main assistant as before.
 
 Coordinator behavior -- how it triages incoming tasks, when to re-dispatch vs. handle directly, when to re-escalate -- is defined by the `team-coordination` skill, not by infrastructure code (INV-09). The orchestrator only provides the routing preference; all decision-making lives in the skill layer.
+
+### Agent Prompt Assembly
+
+System prompts are assembled at `container_init` time from multiple sources. The assembly varies by agent role:
+
+**Member agents.** The `.claude/agents/<name>.md` file body (everything after the YAML frontmatter `---` block) is the single source of truth for the system prompt. If no `.md` file exists, the agent's `description` from `team.yaml` is used as a fallback.
+
+**Coordinator.** The coordinator's system prompt is built from three parts, concatenated in order:
+
+1. `team.yaml` `system_prompt` field (team-level orchestration instructions)
+2. Auto-generated team roster (list of all member agents with names, AIDs, and descriptions)
+3. The coordinator's own `.md` file body (if present)
+
+**Root assistant.** The root `team.yaml` `system_prompt` is generated at startup from `openhive.yaml` assistant config. It includes credential management instructions, agent description guidelines, and trigger notification guidance. The root reads this back from `team.yaml` as the single source of truth.
+
+**`.claude/CLAUDE.md`** is a separate concern -- it provides project context to the Claude Agent SDK subprocess (tool catalog, usage instructions). It does not contribute to the agent's system prompt.
+
+### Trigger Notifications
+
+The `register_trigger` tool accepts an optional `reply_to` parameter specifying a channel JID (e.g., `discord:guild:channel` or `cli:local:0`) for routing trigger results back to a conversation. If `reply_to` is not provided, the system falls back to the most recent `origin_chat_jid` from the calling team's task history.
+
+Failure notifications are sent for terminal task outcomes: when a triggered task reaches `Failed` or `Escalated` status, the notification is routed to the `reply_to` channel so the user is informed without polling.
 
 ---
 
@@ -636,11 +679,29 @@ When a team is deleted, the system performs a cascading cleanup.
 
 ## Security
 
-### Credential Vault
+### Credential Storage
 
-API keys, tokens, and other secrets are stored in an AES-256-GCM encrypted vault managed by root's key manager. Secrets are encrypted at rest and decrypted only when injected into a container via the `container_init` WebSocket message. The encryption key is derived from a master key provided at root startup.
+Credentials are stored as plaintext files in a file-backed credential store under each team's `.credentials/` directory. At `container_init`, root reads the team's credentials and delivers them over the authenticated WebSocket connection.
 
-Teams receive only the secrets they are authorized to access, scoped by their integration configuration. A team cannot request or access secrets belonging to another team.
+**Storage paths:**
+
+| Team | Credential path |
+|---|---|
+| Root (`main`) | `<workspace>/.credentials/<key>.txt` |
+| Sub-team | `<workspace>/teams/<slug>/.credentials/<key>.txt` |
+
+**Cross-team credential storage.** The `set_credential` tool accepts an optional `team_slug` parameter. The main assistant uses this to store credentials for sub-teams before their containers start:
+
+```
+set_credential(key="GITHUB_TOKEN", value="ghp_...", team_slug="code-review")
+  → writes to <workspace>/teams/code-review/.credentials/GITHUB_TOKEN.txt
+```
+
+Agents retrieve their own team's credentials via `get_credential(key)`, which reads from the `.credentials/` directory in their workspace. An agent cannot access credentials belonging to another team.
+
+**Secret templates in MCP server configs.** Team `team.yaml` files can reference credentials using `{secrets.KEY_NAME}` templates in MCP server `env` fields. These templates are resolved at `container_init` time by reading the team's credential store and performing string substitution before delivering the config to the container.
+
+**Key sanitization.** Credential keys must be alphanumeric with hyphens and underscores only (`[a-zA-Z0-9_-]`). Path traversal characters are rejected.
 
 ### WebSocket Authentication
 
