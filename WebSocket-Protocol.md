@@ -146,7 +146,7 @@ Sent once after WebSocket establishment. Carries everything the container needs 
 | `protocol_version` | `string` | Yes | Protocol version (e.g., `"1.0"`). Major mismatch causes rejection. |
 | `is_main_assistant` | `boolean` | Yes | Whether this is the main assistant container |
 | `team_config` | `JsonValue` | Yes | Full team configuration |
-| `agents` | `AgentInitConfig[]` | Yes | Agent configs for this container (team lead excluded -- it runs in the parent) |
+| `agents` | `AgentInitConfig[]` | Yes | Agent configs for this container |
 | `secrets` | `Record<string, string>` | No | Secret key-value pairs for MCP servers |
 | `mcp_servers` | `MCPServerConfig[]` | No | Third-party MCP server configurations |
 
@@ -449,7 +449,7 @@ The `detail` field in heartbeats is verbose by default -- full context of the ag
 2. Container orchestrator sends SIGTERM to the SDK child process.
 3. 5-second grace period for cleanup.
 4. If still alive: SIGKILL.
-5. Task marked `failed`, escalated to team lead.
+5. Task marked `failed`, escalated to main assistant.
 
 ---
 

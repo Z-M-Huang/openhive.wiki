@@ -113,7 +113,6 @@ sequenceDiagram
     participant CH as Channel Adapter
     participant MA as Main Assistant
     participant Root as Root WS Hub
-    participant TL as Team Lead
     participant TM as Team Members
 
     User->>CH: Send message
@@ -122,14 +121,11 @@ sequenceDiagram
     MA->>MA: Analyze intent, determine target team
     MA->>Root: create_task (team slug, prompt)
     Root->>Root: Validate authorization (org chart)
-    Root->>TL: task_dispatch via WS
-    TL->>TL: Decompose into subtasks
-    TL->>Root: dispatch_subtask (per member)
     Root->>TM: task_dispatch via WS
     TM->>TM: Execute work
+    TM->>Root: dispatch_subtask (if needed)
+    Root->>TM: task_dispatch via WS (subtask)
     TM-->>Root: task_result
-    Root-->>TL: Aggregate results
-    TL-->>Root: task_result (consolidated)
     Root-->>MA: Return result
     MA-->>CH: Response
     CH-->>User: Reply via channel
@@ -138,9 +134,8 @@ sequenceDiagram
 Key properties:
 
 - Every dispatch crosses the root WebSocket hub, where it is authorized and logged.
-- Team leads decompose tasks and dispatch subtasks; members execute leaf work.
-- Results consolidate upward through the same chain. Leads aggregate multi-member output using their consolidation skill before reporting to their supervisor.
-- For sub-teams, the chain extends recursively: a member that also leads a sub-team dispatches further through root.
+- The main assistant decomposes tasks and dispatches to team members; members execute leaf work and can dispatch subtasks within their team.
+- Results flow back to the main assistant through root for consolidation and user response.
 
 ---
 
@@ -148,12 +143,16 @@ Key properties:
 
 Bottom-up escalation when an agent is blocked. This is the authoritative sequence -- it replaces three separate descriptions in v1.
 
+**Escalation path:** member → coordinator (if team has one) → main assistant → user.
+
+A **coordinator** is a regular team member designated to receive dispatch preference and serve as the first escalation hop within its team. The coordinator has no special role type -- it is a member with the `is_coordinator` flag. Coordinator behavior (how to triage, when to re-dispatch vs. escalate further) is defined by the `team-coordination` skill, not by code (INV-09). If a team has no coordinator, escalations go directly to the main assistant.
+
 ```mermaid
 sequenceDiagram
     participant Agent as Member Agent
     participant Orch as Container Orchestrator
     participant Root as Root WS Hub
-    participant TL as Team Lead
+    participant Coord as Coordinator (if present)
     participant MA as Main Assistant
     participant User as User (Channel)
 
@@ -161,32 +160,33 @@ sequenceDiagram
     Note over Agent: Task paused → status: escalated
     Orch->>Root: escalation (correlationId, direction: up)
     Root->>Root: Log to DB (source, dest, level, context)
-    Root->>TL: Route to team lead
 
-    alt Lead resolves
-        TL-->>Root: escalation_response (correlationId, direction: down)
+    alt Team has coordinator
+        Root->>Coord: Route to coordinator
+        alt Coordinator resolves
+            Coord-->>Root: escalation_response (correlationId, direction: down)
+            Root-->>Orch: Route answer
+            Orch-->>Agent: Answer received
+            Note over Agent: Task resumes → status: active
+        else Coordinator re-escalates
+            Coord->>Root: escalation (correlationId, direction: up)
+            Root->>MA: Route to main assistant
+        end
+    else No coordinator
+        Root->>MA: Route to main assistant
+    end
+
+    alt Assistant resolves
+        MA-->>Root: escalation_response (correlationId, direction: down)
         Root-->>Orch: Route answer
         Orch-->>Agent: Answer received
         Note over Agent: Task resumes → status: active
-    else Lead cannot resolve
-        TL->>Root: escalation (correlationId, direction: up)
-        Root->>Root: Log escalation hop
-        Root->>MA: Route to main assistant
-        alt Assistant resolves
-            MA-->>Root: escalation_response (direction: down)
-            Root-->>TL: Route answer
-            TL-->>Root: Forward (direction: down)
-            Root-->>Orch: Route answer
-            Orch-->>Agent: Task resumes
-        else Escalate to user
-            MA->>User: Question via channel
-            User-->>MA: Answer
-            MA-->>Root: escalation_response (direction: down)
-            Root-->>TL: Forward
-            TL-->>Root: Forward (direction: down)
-            Root-->>Orch: Route answer
-            Orch-->>Agent: Task resumes
-        end
+    else Escalate to user
+        MA->>User: Question via channel
+        User-->>MA: Answer
+        MA-->>Root: escalation_response (direction: down)
+        Root-->>Orch: Route answer
+        Orch-->>Agent: Task resumes
     end
 ```
 
@@ -198,7 +198,7 @@ sequenceDiagram
 | Human input needed | Decision requires user confirmation or preference |
 | Exceeds capability | Task is outside the agent's skill set or model capacity |
 | Policy violation | Action would violate a configured safety boundary |
-| Out-of-scope work | Team lead determines the task does not fit the team's purpose (escalates with reason `out_of_scope`) |
+| Out-of-scope work | Agent determines the task does not fit the team's purpose (escalates with reason `out_of_scope`) |
 
 ### The `escalated` Task State
 
@@ -228,8 +228,8 @@ stateDiagram-v2
     active --> cancelled : Parent cancels
     active --> escalated : Agent calls escalate tool
     failed --> pending : Retry (if retries remaining)
-    failed --> escalated : No retries left → escalate to lead
-    escalated --> pending : Lead resolves → re-queued
+    failed --> escalated : No retries left → escalate to main assistant
+    escalated --> pending : Main assistant resolves → re-queued
     completed --> [*]
     cancelled --> [*]
 ```
@@ -242,7 +242,7 @@ stateDiagram-v2
 | `active` | Agent is actively working on the task |
 | `completed` | Task finished successfully |
 | `failed` | Agent encountered an error; may retry if retries remain |
-| `escalated` | Agent called escalate; task paused, awaiting resolution from above |
+| `escalated` | Agent called escalate; task paused, awaiting resolution from main assistant or user |
 | `cancelled` | Task cancelled by parent or system |
 
 ### Task Dependency Tracking
@@ -346,41 +346,37 @@ The control plane maintains an in-memory org chart -- a tree structure mapping e
 
 - Agent-to-team membership
 - Team-to-parent relationships
-- Lead-to-team assignments
 - Authorization scope checks (can agent X dispatch to agent Y?)
 
 The org chart is derived from configuration files and updated via `org_chart_update` WebSocket messages whenever agents or teams are created, modified, or deleted. For provisioning and lifecycle details, see [[Control-Plane]].
 
-### Team Lead Placement
+### Container Layout
 
-The team lead always runs in the parent container, not the team's own container. This is a structural invariant.
+All team agents run in their team's own container. The main assistant runs in the root container. There is no team lead role. A team may designate one member as coordinator -- this is a dispatch and escalation preference, not a separate role (see [[#Escalation Chain]]).
 
 ```
 Root Container:
-  +-- Main Assistant
-  +-- Team-A Lead         <-- leads Team A, runs HERE
-  +-- Team-B Lead         <-- leads Team B, runs HERE
+  +-- Main Assistant       <-- only agent in root
 
 Team-A Container:
   +-- Member-1
   +-- Member-2
-  +-- Sub-Team-A1 Lead    <-- leads Sub-Team-A1, runs HERE
 
 Sub-Team-A1 Container:
   +-- Member-3
   +-- Member-4
 ```
 
-This placement gives the lead direct access to both its parent's context (the container it runs in) and its team's workspace (visible as a subdirectory). The lead bridges layers of the hierarchy.
+The main assistant dispatches tasks to team members via root's WebSocket hub. Members can dispatch subtasks within their team.
 
 ### Team Creation Flow
 
-Teams are created through a validated chain. Leads create sub-teams -- the root container does not create teams directly. The user requests through the assistant, who delegates to leads.
+Teams are created through a validated chain. The user requests through the main assistant, which provisions teams via root.
 
 ```mermaid
 flowchart TD
-    REQ["User requests team<br/>or lead decides to create"]
-    VALIDATE["Assistant / lead validates:<br/>purpose, slug, composition"]
+    REQ["User requests team<br/>or assistant decides to create"]
+    VALIDATE["Main assistant validates:<br/>purpose, slug, composition"]
     SCAFFOLD["Root scaffolds workspace<br/>under parent teams/ dir"]
     YAML["Root writes team.yaml"]
     DOCKER["Root creates + starts<br/>Docker container<br/>(mounts workspace)"]
@@ -403,7 +399,7 @@ flowchart TD
     ORG --> DONE
 ```
 
-Chain of command for creation: the main assistant can create top-level teams. Team leads can create sub-teams within their scope. Members cannot create teams unless they also hold a lead role. All creation requests route through root's container manager.
+The main assistant creates teams. All creation requests route through root's container manager, which validates depth limits (CON-01), team count (CON-02), and slug uniqueness.
 
 ---
 
@@ -449,7 +445,7 @@ When a limit is exceeded, the action is rejected with a `RATE_LIMITED` error. Th
 
 | Loop Type | Detection | Response |
 |---|---|---|
-| Retry loop | `max_retries` per task exceeded | Task fails terminal, escalated to lead |
+| Retry loop | `max_retries` per task exceeded | Task fails terminal, escalated to main assistant |
 | Team spawn loop | `create_team` rate exceeded | Rejected with `RATE_LIMITED` |
 | Task flood | `create_task` / `dispatch_subtask` rate exceeded | Rejected with `RATE_LIMITED` |
 | Circular escalation | Same correlation ID exceeds max hops | Cycle broken, escalated directly to user |

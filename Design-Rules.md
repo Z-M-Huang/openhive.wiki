@@ -10,7 +10,7 @@ See [[Architecture]] for detailed explanations and [[Architecture-Decisions]] fo
 
 | ID | Rule | Description |
 |----|------|-------------|
-| INV-01 | Team lead in parent container | Team lead always executes in the parent container, never in the team's own container. |
+| INV-01 | UPDATED | No team_lead role. Teams may designate a coordinator (regular member with dispatch preference and escalation routing). Coordinator behavior defined by skills, not code (INV-09). |
 | INV-02 | All messages through root WS hub | All inter-container messages route through root's WebSocket hub. |
 | INV-03 | No container-to-container communication | ICC disabled. All traffic goes through root. No direct links between non-root containers. |
 | INV-04 | Single SQLite writer | Only the root container writes to SQLite. Non-root containers forward data via WebSocket. |
@@ -34,7 +34,7 @@ These defaults are tuneable per deployment. Changing a default requires a new AD
 | CON-03 | Max agents per team | 5 | `limits.max_agents_per_team` |
 | CON-04 | File watcher debounce | 500 ms | Hard-coded in ConfigLoader hot-reload (see [[Configuration-Schemas]]) |
 | CON-05 | Heartbeat interval | 30 s | Hard-coded in container health monitor (see [[Control-Plane]]) |
-| CON-06 | Unhealthy threshold | 90 s (3 missed heartbeats) | Hard-coded in container health monitor (see [[Control-Plane]]) |
+| CON-06 | Unhealthy threshold | 30 s degraded, 60 s unhealthy, 90 s unreachable | Hard-coded in container health monitor (see [[Control-Plane]]) |
 | CON-07 | Proactive check minimum interval | 5 min | Per-team: `proactive_interval_minutes` in `team.yaml`; per-agent: `proactive_interval_minutes` in agent config (see [[Configuration-Schemas]]) |
 | CON-08 | Proactive check default interval | 30 min | Per-team: `proactive_interval_minutes` in `team.yaml` (default: 30) (see [[Configuration-Schemas]]) |
 | CON-09 | Tool timeout: query tools | 10 s | Implementation-defined; not yet in config schema |
@@ -49,7 +49,7 @@ These defaults are tuneable per deployment. Changing a default requires a new AD
 | Convention | Value |
 |------------|-------|
 | Built-in tool count | ~22 (see [[MCP-Tools]] for canonical list) |
-| Agent roles | Main Assistant, Team Lead, Regular Member |
+| Agent roles | Main Assistant, Member |
 | Model tiers | haiku (fast/cheap), sonnet (balanced), opus (powerful) |
 | Slug format | Lowercase alphanumeric + hyphens, 3-50 chars: `^[a-z0-9]+(-[a-z0-9]+)*$` |
 | File naming | kebab-case for skills and agent definitions |

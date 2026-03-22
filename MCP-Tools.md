@@ -2,7 +2,7 @@
 
 Agents access ~22 built-in management tools via an in-process MCP server (`openhive-tools`) created by the Claude Agent SDK. This server runs in the same Node.js process as the agent -- no separate process or subprocess overhead.
 
-Built-in tools are internal management tools, separate from third-party MCP servers (which provide external capabilities like GitHub, databases, etc.). Any container can invoke these tools -- not just root. This enables recursive operations: a team lead in any container can create child teams via the same tool pipeline.
+Built-in tools are internal management tools, separate from third-party MCP servers (which provide external capabilities like GitHub, databases, etc.). Any container can invoke these tools -- not just root. Tool access is role-based: the main assistant has full access; members have access to 8 tools.
 
 For the skill layer that guides how agents use these tools, see [[Skill-Standards]]. For the wire protocol that carries tool calls between containers, see [[WebSocket-Protocol]].
 
@@ -24,8 +24,8 @@ For the skill layer that guides how agents use these tools, see [[Skill-Standard
 
 | Tool | Description | Key Parameters | Returns |
 |------|-------------|----------------|---------|
-| `create_team` | Create a new team with workspace scaffolding. Provisions workspace directory, writes team.yaml, and updates org chart. | `slug`, `leader_aid`, `purpose` | Team slug, leader AID, status |
-| `create_agent` | Create a new agent within an existing team. Writes agent definition file and registers in org chart. | `name`, `description`, `team_slug`, `model` (opt), `skills` (opt) | Agent AID |
+| `create_team` | Create a new team with workspace scaffolding. Provisions workspace directory, writes team.yaml, and updates org chart. | `slug`, `purpose`, `coordinator_aid` (opt) | Team slug, status |
+| `create_agent` | Create a new agent within an existing team. Writes agent definition file and registers in org chart. | `name`, `description`, `team_slug`, `model` (opt), `skills` (opt), `is_coordinator` (opt) | Agent AID |
 
 ### Task Tools (3)
 
@@ -39,7 +39,7 @@ For the skill layer that guides how agents use these tools, see [[Skill-Standard
 
 | Tool | Description | Key Parameters | Returns |
 |------|-------------|----------------|---------|
-| `send_message` | Send a message to another agent or team lead. Routed through the WebSocket hub. | `target_aid`, `content`, `correlation_id` (opt) | Delivery confirmation |
+| `send_message` | Send a message to another agent. Routed through the WebSocket hub. | `target_aid`, `content`, `correlation_id` (opt) | Delivery confirmation |
 
 ### Orchestration Tool (1)
 
@@ -121,38 +121,38 @@ For the skill layer that guides how agents use these tools, see [[Skill-Standard
 
 Not all tools are available to every agent. Access depends on the agent's role in the hierarchy.
 
-| Tool | Main Assistant | Team Lead | Member |
-|------|:-:|:-:|:-:|
-| `spawn_container` | Yes | -- | -- |
-| `stop_container` | Yes | -- | -- |
-| `list_containers` | Yes | -- | -- |
-| `create_team` | Yes | Yes (sub-teams) | -- |
-| `create_agent` | Yes | Yes (own team) | -- |
-| `create_task` | Yes | Yes (scoped) | -- |
-| `dispatch_subtask` | Yes | Yes | -- |
-| `update_task_status` | Yes | Yes | Yes |
-| `send_message` | Yes | Yes | Yes |
-| `escalate` | Yes | Yes | Yes |
-| `save_memory` | Yes | Yes | Yes |
-| `recall_memory` | Yes | Yes | Yes |
-| `create_integration` | Yes | Yes | -- |
-| `test_integration` | Yes | Yes | -- |
-| `activate_integration` | Yes | Yes | -- |
-| `get_credential` | Yes | Yes | Yes |
-| `set_credential` | Yes | Yes | -- |
-| `get_team` | Yes | Yes | -- |
-| `get_task` | Yes | Yes | Yes |
-| `get_health` | Yes | Yes | -- |
-| `inspect_topology` | Yes | Yes | -- |
-| `register_webhook` | Yes | Yes | -- |
+| Tool | Main Assistant | Member |
+|------|:-:|:-:|
+| `spawn_container` | Yes | -- |
+| `stop_container` | Yes | -- |
+| `list_containers` | Yes | -- |
+| `create_team` | Yes | -- |
+| `create_agent` | Yes | -- |
+| `create_task` | Yes | -- |
+| `dispatch_subtask` | Yes | Yes |
+| `update_task_status` | Yes | Yes |
+| `send_message` | Yes | Yes |
+| `escalate` | Yes | Yes |
+| `save_memory` | Yes | Yes |
+| `recall_memory` | Yes | Yes |
+| `create_integration` | Yes | -- |
+| `test_integration` | Yes | -- |
+| `activate_integration` | Yes | -- |
+| `get_credential` | Yes | Yes |
+| `set_credential` | Yes | -- |
+| `get_team` | Yes | -- |
+| `get_task` | Yes | Yes |
+| `get_health` | Yes | -- |
+| `inspect_topology` | Yes | -- |
+| `register_webhook` | Yes | -- |
 
 **Summary:**
 
 - **Main Assistant:** Full access to all ~22 tools.
-- **Team Lead:** Team-scoped access. Can manage sub-teams, tasks, integrations, and query topology. Cannot manage containers directly.
-- **Member:** Minimal tool access. Can update task status, send messages, escalate, manage own memory, read credentials, and query own tasks.
+- **Member:** 8 tools: `update_task_status`, `dispatch_subtask`, `send_message`, `escalate`, `save_memory`, `recall_memory`, `get_credential`, `get_task`.
+- **Coordinator:** Same tool access as Member (coordinator is a regular member with dispatch preference, not a distinct role).
 
-**Enforcement:** Tool access is controlled by the SDK's permission system via `.claude/settings.json`. Each agent role receives a `settings.json` with the appropriate `allowedTools` list, written by the orchestrator before starting the SDK instance. Permission violations return a structured error (not a silent failure), allowing the agent to adjust or escalate. See [[WebSocket-Protocol]] for `ACCESS_DENIED` error handling.
+**Enforcement:** Tool access is controlled by the SDK's permission system via `.claude/settings.json`. Each agent role (`main_assistant` or `member`) receives a `settings.json` with the appropriate `allowedTools` list, written by the orchestrator before starting the SDK instance. Permission violations return a structured error (not a silent failure), allowing the agent to adjust or escalate. See [[WebSocket-Protocol]] for `ACCESS_DENIED` error handling.
 
 ---
 
@@ -220,13 +220,13 @@ The workspace path is injected via environment variable. All file operations per
 
 ### Role-Based SDK Configuration
 
-| Setting | Main Assistant | Team Lead | Member |
-|---------|:-:|:-:|:-:|
-| MCP servers | `openhive-tools` (all tools) | `openhive-tools` (scoped) | `openhive-tools` (minimal) |
-| `settingSources` | `['project']` | `['project']` | `['project']` |
-| `permissionMode` | `bypassPermissions` | `bypassPermissions` | `bypassPermissions` |
-| Working directory | `/app/workspace` | `/app/workspace` | `/app/workspace/work/tasks/<id>` |
-| System prompt additions | MEMORY.md | MEMORY.md | MEMORY.md |
+| Setting | Main Assistant | Member |
+|---------|:-:|:-:|
+| MCP servers | `openhive-tools` (all tools) | `openhive-tools` (8 tools) |
+| `settingSources` | `['project']` | `['project']` |
+| `permissionMode` | `bypassPermissions` | `bypassPermissions` |
+| Working directory | `/app/workspace` | `/app/workspace/work/tasks/<id>` |
+| System prompt additions | MEMORY.md | MEMORY.md |
 
 All agents run with `permissionMode: bypassPermissions` because they operate in isolated containers. Security is enforced at the tool scope level (which tools are available) and at the root hub level (authorization checks on every tool call), not at the SDK permission prompt level.
 

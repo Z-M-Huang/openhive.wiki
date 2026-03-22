@@ -151,13 +151,9 @@ assistant:
   timeout_minutes: 10                   # Default timeout per task
 
 # ──────────────────────────────────────────────
-# Top-level agents (team leads for root-level teams)
-# Populated dynamically as the assistant creates teams.
+# Top-level agents (populated dynamically as the assistant creates teams)
 # ──────────────────────────────────────────────
-agents:
-  - aid: "aid-weatherbot-21d753e6"
-    name: "WeatherBot"
-    leads_team: "weather-team"          # Team slug this agent leads
+agents: []                                     # All agents are members in team containers
 
 # ──────────────────────────────────────────────
 # Messaging channels
@@ -377,7 +373,7 @@ This enables non-Anthropic models via compatible API proxies (e.g., MiniMax-M2.5
 
 ## 3. Team Config (team.yaml)
 
-Each team has its own config file in its workspace directory. The team lead is NOT in this file's agents list -- the lead lives in the parent container.
+Each team has its own config file in its workspace directory. All agents listed are members running in the team's container.
 
 **Host path:** `<team-workspace>/team.yaml` (e.g., `.run/workspace/teams/backend-team/team.yaml`)
 **Container path:** `/app/workspace/team.yaml` (fixed path inside every container)
@@ -391,10 +387,9 @@ Each team has its own config file in its workspace directory. The team lead is N
 tid: "tid-backend-a1b2c3d4"                  # System-generated unique Team ID
 slug: backend-team                            # Directory name; canonical identity
 parent_slug: ""                               # Parent team slug (empty for root teams)
-leader_aid: "aid-backendmgr-f8e7d6c5"         # AID of lead agent (in PARENT container)
 description: "Backend development team"       # Human-readable team purpose
 
-# ── Member agents (leader NOT included) ─────
+# ── Member agents ────────────────────────────
 agents:
   - aid: "aid-backenddev1-a1b2c3d4"
     name: "backend-dev-1"
@@ -419,7 +414,6 @@ agents:
     max_turns: 200
     timeout_minutes: 30
     skills: ["typescript-development"]
-    leads_team: "database-team"               # This member also leads a child team
 
 # ── MCP servers (third-party, started in container) ──
 mcp_servers:
@@ -472,7 +466,6 @@ interface Team {
   tid: string;
   slug: string;
   parent_slug?: string;
-  leader_aid: string;
   description?: string;
   children?: string[];
   agents?: Agent[];
@@ -491,7 +484,6 @@ interface Agent {
   skills?: string[];
   max_turns?: number;
   timeout_minutes?: number;
-  leads_team?: string;
   proactive_interval_minutes?: number;
 }
 
@@ -533,30 +525,28 @@ The slug is the canonical identifier. Display name is auto-derived: replace hyph
 | Format | Must match `^[a-z0-9]+(-[a-z0-9]+)*$` (lowercase kebab-case) |
 | Reserved slugs | Cannot be `main`, `admin`, `system`, `root`, `openhive` |
 
-### Team Lead Model
+### Team Agent Model
 
-The team lead executes in the parent container, not the team's own container. Workspaces are recursively nested:
+All agents run in their team's own container. Only the main assistant runs in root. Workspaces are recursively nested:
 
 ```
 openhive.yaml:
   assistant: OpenHive Assistant (aid-main-001)
-  agents:
-    - aid-backendmgr-f8e7d6c5 (leads_team: "backend-team")
 
 .run/workspace/teams/backend-team/team.yaml:
-  leader_aid: "aid-backendmgr-f8e7d6c5"     <-- lives in parent (root)
   agents:
-    - aid-backenddev1-a1b2c3d4               <-- member only
-    - aid-backenddev3-i9j0k1l2 (leads_team: "database-team")
+    - aid-backenddev1-a1b2c3d4               <-- member
+    - aid-backenddev2-e5f6g7h8               <-- member
+    - aid-backenddev3-i9j0k1l2               <-- member
 
 .run/workspace/teams/backend-team/teams/database-team/team.yaml:
-  leader_aid: "aid-backenddev3-i9j0k1l2"     <-- lives in backend-team container
   agents:
-    - aid-dbdev1-m3n4o5p6                    <-- member only
+    - aid-dbdev1-m3n4o5p6                    <-- member
+    - aid-dbdev2-q7r8s9t0                    <-- member
 ```
 
 At runtime:
-- **Root container:** Main Assistant + aid-backendmgr
+- **Root container:** Main Assistant only
 - **Backend Team container:** aid-backenddev1 + aid-backenddev2 + aid-backenddev3
 - **Database Team container:** aid-dbdev1 + aid-dbdev2
 
@@ -576,7 +566,6 @@ The `{secrets.KEY}` pattern is resolved by the root orchestrator when preparing 
 | Field | Rule |
 |---|---|
 | `slug` | Must pass `validateSlug` (see rules above) |
-| `leader_aid` | Required, must match `aid-xxx-xxx` format |
 | `tid` | Must match `tid-xxx-xxx` format (if set) |
 | `agents[*].aid` | Must match `aid-xxx-xxx` format |
 | `agents[*].name` | Must be non-empty |
@@ -624,7 +613,7 @@ Use table-driven tests. Run `npx vitest run` after changes.
 | Field | Required | Type | Description |
 |---|---|---|---|
 | `name` | Yes | `string` | Agent display name (non-empty) |
-| `role` | No | `'lead' \| 'member'` | Agent role; defaults to `member` |
+| `role` | No | `'member'` | Agent role; defaults to `member` (only `member` role exists for team agents) |
 | `description` | Yes | `string` | Role description (non-empty) |
 | `model` | No | `string` | Model tier (`haiku`, `sonnet`, `opus`) or specific model ID |
 | `tools` | No | `string[]` | List of allowed tool names |
@@ -638,7 +627,7 @@ The Markdown body after the closing `---` is the agent's system prompt. It is in
 ```typescript
 interface AgentFileDefinition {
   name: string;
-  role?: 'lead' | 'member';
+  role?: 'member';
   description: string;
   model?: string;
   tools?: string[];
@@ -922,8 +911,7 @@ The template lives at `/app/common/templates/team-claude-md.tmpl`. The orchestra
 | `{{team_name}}` | Derived from slug | `Backend Team` |
 | `{{team_slug}}` | From `team.yaml` | `backend-team` |
 | `{{team_description}}` | From `team.yaml` | `Backend development team` |
-| `{{leader_aid}}` | From `team.yaml` | `aid-backendmgr-f8e7d6c5` |
-| `{{agent_list}}` | From `team.yaml` agents | Formatted agent names and roles |
+| `{{agent_list}}` | From `team.yaml` agents | Formatted agent names |
 | `{{tool_list}}` | From `.claude/settings.json` | Allowed tool names |
 | `{{skill_list}}` | From `.claude/skills/` | Available skill names |
 
@@ -939,9 +927,8 @@ You are part of **{{team_name}}** (slug: `{{team_slug}}`).
 {{team_description}}
 
 ## Role
-Your team lead is `{{leader_aid}}`. You report to them for escalations
-and task updates. Use the `escalate` tool when you encounter problems
-beyond your scope.
+You are a member of this team. Use the `escalate` tool to reach the
+main assistant when you encounter problems beyond your scope.
 
 ## Available Tools
 {{tool_list}}
@@ -1180,7 +1167,6 @@ interface TeamConfig {
   tid: string;
   slug: string;
   parent_slug?: string;
-  leader_aid: string;
   description?: string;
   children?: string[];
   agents?: AgentConfig[];
@@ -1203,7 +1189,6 @@ interface AgentConfig {
   skills?: string[];
   max_turns?: number;
   timeout_minutes?: number;
-  leads_team?: string;
   proactive_interval_minutes?: number;
 }
 ```

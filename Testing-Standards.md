@@ -600,7 +600,6 @@ describe('create_team tool handler', () => {
 
     const result = await handler({
       slug: 'backend',
-      leader_aid: 'aid-lead-abc123',
       purpose: 'Backend services',
     });
 

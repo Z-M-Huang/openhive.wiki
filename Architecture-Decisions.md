@@ -1,5 +1,7 @@
 # Architecture Decisions
 
+> **This document is the single source of truth for OpenHive architecture.** All architectural decisions, design rationale, and technical constraints are recorded here. Implementation code, comments, and other documentation should reference this document, not duplicate it. See the [repo's `CLAUDE.md`](https://github.com/owner/openhive/blob/main/CLAUDE.md) for developer conventions and code-level guidance.
+
 This page is the Architecture Decision Record (ADR) log for OpenHive v2. Each entry documents a significant design choice, the context that motivated it, and the trade-offs it introduces. Decisions are numbered sequentially and carry a status.
 
 For the design invariants and constraints that emerge from these decisions, see [[Design-Rules]]. For the overall architecture, see [[Architecture]].
@@ -62,6 +64,18 @@ Each decision follows this structure:
 **Context:** A clear framework is needed for deciding what logic belongs in TypeScript code versus what belongs in SKILL.md files. Without this framework, the boundary drifts over time and the system accumulates policy logic in code (making it rigid) or safety logic in skills (making it unreliable).
 
 **Decision:** Code enforces invariants -- things that must always hold true regardless of context (security, isolation, data integrity, schema validation). Skills encode policies -- things that depend on judgment, context, and the specific situation (when to escalate, how to prioritize, what tone to use).
+
+**Key Invariants Enforced in Code:**
+- INV-01: RETIRED (team lead role eliminated)
+- INV-02: All messages through root WS hub
+- INV-03: No container-to-container communication
+- INV-04: Single SQLite writer (root only)
+- INV-05: Root spawns all containers
+- INV-06: Same image everywhere
+- INV-07: Per-agent memory (each agent has separate memory directory, `save_memory`/`recall_memory` tools enforce scope)
+- INV-08: Team-scoped skill copies (workspace shadows common, no live references)
+- INV-09: Invariants in code, policies in skills (this decision)
+- INV-10: Root is a control plane
 
 **Consequences:**
 - Clear separation of concerns. Developers know where to put new logic without debate.
@@ -128,10 +142,17 @@ Each decision follows this structure:
 
 **Decision:** Root actively orchestrates, validates, and audits. Every tool call arriving via WebSocket is validated against the org chart before execution. Root is the single writer to SQLite (INV-04). Root manages all container lifecycle operations (INV-05). Root is the sole message router (INV-02).
 
+**Implementation Details:**
+- Docker socket mounted read-write for container lifecycle management (spawn, stop, restart)
+- Root container is trusted and runs with standard permissions
+- Non-root containers have no Docker socket access
+- Sibling container pattern avoids Docker-in-Docker (DinD) complexity
+
 **Consequences:**
 - Centralized security enforcement. Authorization checks happen at one location, not distributed across containers.
 - Single point of audit. Every dispatch, escalation, tool call, and state transition is logged through root.
 - Potential bottleneck at scale. All traffic funnels through root. Mitigated by async message handling, batch log writes, and the fact that LLM inference (not routing) dominates latency.
+- Root container is the trust anchor — compromise of root would affect the entire system. This is an accepted risk for a single-tenant deployment.
 - This role is codified as INV-10 in [[Design-Rules]]. See [[Control-Plane]] for the full control plane internals.
 
 ---
@@ -168,18 +189,17 @@ Each decision follows this structure:
 
 ---
 
-### D10: Chain-of-Command Team Creation
+### D10: Main Assistant Creates Teams
 
-**Status:** Accepted
+**Status:** Accepted (updated -- supersedes chain-of-command model)
 
-**Context:** Who should create sub-teams? In a flat model, root creates everything directly. In a hierarchical model, each level of the hierarchy manages its own children.
+**Context:** Who should create teams? The original design had team leads creating sub-teams. With the elimination of the team lead role (D29), only the main assistant creates teams.
 
-**Decision:** Each team lead creates its own sub-teams. Root does not create sub-teams directly (except for top-level teams created by the main assistant). Authority flows top-down: user to main assistant to team leads. A member cannot create teams unless it also holds a lead role.
+**Decision:** The main assistant creates all teams. Authority flows top-down: user to main assistant. Members cannot create teams. All creation requests route through root's container manager.
 
 **Consequences:**
-- The hierarchy is self-organizing. Leads have ownership of their sub-structure and can decompose work as they see fit.
-- Creation requests validate up the chain. Root checks depth limits (CON-01), team count limits (CON-02), and slug uniqueness before provisioning.
-- The chain adds latency to team creation (request must traverse the hierarchy). This is acceptable because team creation is infrequent compared to task dispatch.
+- Simpler hierarchy management. One entity (the main assistant) owns all team creation.
+- Creation requests validate at root. Root checks depth limits (CON-01), team count limits (CON-02), and slug uniqueness before provisioning.
 - See [[Architecture]] for the team creation flow diagram.
 
 ---
@@ -241,6 +261,13 @@ Each decision follows this structure:
 
 **Decision:** One Docker image (`openhive`) for all containers. The environment variable `OPENHIVE_IS_ROOT=true` activates root-only services (WebSocket hub server, SQLite database, REST API, Docker socket access, channel adapters). Non-root containers run the orchestrator, agent executors, and a WebSocket client.
 
+**Implementation Details:**
+- Base image: `node:22-bookworm-slim` (Debian bookworm-slim, ~150MB, glibc compatibility)
+- Multi-stage build: builder stage compiles TypeScript; production stage contains compiled JS only
+- Bun runs TypeScript directly at runtime for scripts; Node.js runs the compiled orchestrator
+- `curl` installed via apt-get with `--no-install-recommends` for health checks (~1MB added)
+- Image size ~15MB code + Node runtime + Bun runtime
+
 **Consequences:**
 - Simpler CI/CD. One image to build, test, tag, and push.
 - Faster container spawning. The image is already pulled on the host; no additional download when creating new team containers.
@@ -257,28 +284,31 @@ Each decision follows this structure:
 
 **Decision:** All containers connect to root via a single WebSocket connection. There is no direct container-to-container communication. Root's WebSocket hub authenticates, authorizes, logs, and routes every message.
 
+**Implementation Details:**
+- Message rate limiting: 100 msg/s per connection with token bucket, burst capacity 100
+- Write queue: 256 messages per connection before close
+- ICC (inter-container communication) disabled at Docker network level
+- All inter-container messages logged at root for audit
+
 **Consequences:**
 - Root sees all traffic, enabling centralized auditability and security enforcement.
 - Single point of routing simplifies the communication model. No service discovery, no mesh management.
 - Potential bottleneck at scale. All messages funnel through root's hub. Mitigated by async message handling and the fact that LLM inference dominates latency.
-- ICC (inter-container communication) is disabled at the Docker network level to enforce this invariant structurally, not just conventionally.
+- ICC disabled at the Docker network level to enforce this invariant structurally, not just conventionally.
 - This is codified as INV-02 and INV-03 in [[Design-Rules]]. See [[Control-Plane]] for the hub-and-spoke diagram.
 
 ---
 
 ### D16: Fixed Team Lead Placement
 
-**Status:** Accepted
+**Status:** Superseded by D29
 
-**Context:** The team lead agent coordinates work between its parent context and its team's members. Where should it execute? Options considered: in the team's own container (co-located with members), in the parent container (co-located with the parent's context), or in a dedicated lead container.
+**Context:** The team lead agent coordinates work between its parent context and its team's members. Where should it execute?
 
-**Decision:** The lead always runs in the parent container, not in the team's own container. The team's container holds only member agents (and any sub-team leads).
+**Decision:** Originally, the lead always ran in the parent container. This decision has been superseded by D29 (Eliminate Team Lead Role). All agents now run in their team's own container. Only the main assistant runs in the root container.
 
 **Consequences:**
-- Reduces total container count. No extra container needed for the lead.
-- The lead can coordinate without cross-container calls for parent-context operations. It has direct access to the parent workspace and can communicate with the parent's agents locally.
-- The lead shares resources (CPU, memory) with other agents in the parent container.
-- This is codified as INV-01 in [[Design-Rules]]. See [[Architecture]] for the placement diagram.
+- See D29 for the current architecture.
 
 ---
 
@@ -290,11 +320,17 @@ Each decision follows this structure:
 
 **Decision:** Root is the only process that writes to SQLite (INV-04). Non-root containers send write requests to root via WebSocket. Root serializes all writes. The database runs in WAL (Write-Ahead Logging) mode to allow concurrent reads from multiple threads within the root process.
 
+**Implementation Details:**
+- Root queues writes in FIFO async queue to prevent `SQLITE_BUSY`
+- Non-root containers have retry queue for writes during disconnection
+- Heartbeat detection triggers reconnection and queue flush
+
 **Consequences:**
 - No write contention. All writes are serialized through a single process.
 - WAL mode enables read concurrency. The web portal and query tools can read without blocking writes.
 - All writes are centralized, creating a natural audit point. Every database mutation passes through root's validation layer.
 - Write throughput is bounded by root's processing capacity. Mitigated by batch log writes (50-entry batches, 100ms flush interval) and the relatively low write volume of the system.
+- Root is single point of failure for persistence; non-root writes are eventually consistent during reconnection.
 - See [[Control-Plane]] for logging internals and batch writer details.
 
 ---
@@ -322,11 +358,16 @@ Each decision follows this structure:
 
 **Context:** All agents need access to shared skills, scripts, and templates. Options considered: copy the common folder into each workspace at team creation time, or bake it into the Docker image at a fixed path.
 
-**Decision:** The `/app/common/` directory is baked into the Docker image. It is read-only. Agents read from it directly at `/app/common/skills/`, `/app/common/scripts/`, `/app/common/templates/`. It is not copied into workspaces and not duplicated per agent.
+**Decision:** The `/app/common/` directory is baked into the Docker image via `COPY common/ /app/common/` in the Dockerfile. No volume mount is needed. Agents read from it directly at `/app/common/skills/`, `/app/common/scripts/`, `/app/common/templates/`. It is not copied into workspaces and not duplicated per agent.
+
+**Implementation Details:**
+- Dockerfile stage copies `common/` into the image at build time
+- No runtime volume mount required — it's part of the image layers
+- Workspace skills shadow common skills by name (D20)
 
 **Consequences:**
-- One copy per container. No disk waste from duplication.
-- Read-only guarantees consistency. No agent can modify shared skills or scripts.
+- One copy per container (from image layer). No disk waste from duplication.
+- No runtime configuration needed — common skills are always available at the fixed path.
 - Updating common files requires building and deploying a new Docker image. This is intentional -- common files are infrastructure, not policy, and should change infrequently.
 - Team-specific overrides use full file shadowing (D20) rather than modifying the common copy.
 - See [[Control-Plane]] for the container filesystem layout.
@@ -341,11 +382,17 @@ Each decision follows this structure:
 
 **Decision:** When a team workspace contains a skill with the same directory name as a common skill, the team's version takes complete precedence. The common version is not loaded, not merged, and not consulted. This is full file shadowing.
 
+**Implementation Details:**
+- Skill loader resolves in order: team workspace first (`.claude/skills/<name>/`), then common (`/app/common/skills/<name>/`)
+- Skills are team-scoped copies, not live references between teams
+- Workspace skills shadow common skills by name (INV-08)
+
 **Consequences:**
 - Simple mental model. Either the team has the skill or the common version is used. No partial merging or field-level complexity.
 - Teams have full control over any default behavior. A team's `escalation/SKILL.md` completely replaces the common `escalation/SKILL.md`.
 - If the common skill is updated (via a new Docker image), teams with shadows do not inherit the update. Teams must manually review and update their shadows.
-- The skill loader resolves in order: team workspace first, then common. See [[Skill-Standards]] for the shadow mechanics.
+- Skill updates must be deployed to each team; storage overhead for skill copies.
+- Mitigation: Common skills provide defaults; workspace skills are overrides.
 
 ---
 
@@ -483,6 +530,24 @@ Each decision follows this structure:
 
 ---
 
+### D29: Eliminate Team Lead Role
+
+**Status:** Accepted
+
+**Context:** The team lead role added architectural complexity (INV-01 placement invariant, cross-container lead-member coordination, dual-role agents with `leads_team`) without proportional benefit. The lead's responsibilities -- task decomposition, result consolidation, escalation routing -- can be handled by the main assistant (for top-level coordination) and by members themselves (for subtask dispatch within their team). Removing the lead simplifies the container model, the escalation chain, the tool scope matrix, and the org chart.
+
+**Decision:** Eliminate the `team_lead` role entirely. Two roles remain: `main_assistant` (runs in root, full tool access to all ~22 tools) and `member` (runs in a team container, access to 8 tools including `dispatch_subtask`). INV-01 is retired. The `leader_aid` field is removed from `team.yaml` and `create_team`. The `leads_team` field is removed from agent configs. Escalation is flat: member escalates to main assistant, main assistant escalates to user.
+
+**Consequences:**
+- Simpler container model. Root contains only the main assistant; all other agents run in team containers.
+- Simpler escalation. No intermediate lead hop; members escalate directly to the main assistant.
+- Fewer roles to configure and test. Tool scope matrix reduces from 3 columns to 2.
+- The main assistant bears more coordination load. Mitigated by members having `dispatch_subtask` for intra-team work decomposition.
+- D16 (Fixed Team Lead Placement) is superseded.
+- INV-01 is retired in [[Design-Rules]].
+
+---
+
 ## Decision Index
 
 | ID | Title | Status | Primary Page |
@@ -502,7 +567,7 @@ Each decision follows this structure:
 | D13 | Messaging-First UX | Accepted | [[Architecture]] |
 | D14 | Single Unified Docker Image | Accepted | [[Control-Plane]] |
 | D15 | Hub-and-Spoke WebSocket Topology | Accepted | [[Control-Plane]] |
-| D16 | Fixed Team Lead Placement | Accepted | [[Architecture]] |
+| D16 | Fixed Team Lead Placement | Superseded by D29 | [[Architecture]] |
 | D17 | SQLite Single-Writer | Accepted | [[Control-Plane]] |
 | D18 | Claude Agent SDK (Not CLI) | Accepted | [[MCP-Tools]] |
 | D19 | Common Folder Baked into Image | Accepted | [[Control-Plane]] |
@@ -515,6 +580,7 @@ Each decision follows this structure:
 | D26 | Self-Evolution Lifecycle | Accepted | [[Self-Evolution]] |
 | D27 | Unified Extensibility Taxonomy | Accepted | [[Extensibility]] |
 | D28 | Generalized Plugin Architecture | Accepted | [[Plugin-System]] |
+| D29 | Eliminate Team Lead Role | Accepted | [[Architecture]], [[Design-Rules]] |
 
 ---
 

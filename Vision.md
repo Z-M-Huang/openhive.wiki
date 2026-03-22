@@ -104,7 +104,7 @@ From the skill layer's perspective, the user is the top of the chain of command 
 
 ### Agent
 
-A Claude Agent SDK instance -- a standalone process with its own identity, model configuration, and skill set. Every AI entity in the system is an agent: the main assistant, team leads, team members. There is no type hierarchy; the distinction between "lead" and "member" is a role assignment, not a different kind of entity.
+A Claude Agent SDK instance -- a standalone process with its own identity, model configuration, and skill set. Every AI entity in the system is an agent: the main assistant and team members. Two roles exist: `main_assistant` (runs in root, full tool access) and `member` (runs in a team container, scoped tool access).
 
 Each agent has:
 
@@ -118,14 +118,13 @@ An agent's behavior is shaped almost entirely by its skill set and definition fi
 
 ### Team
 
-A group of agents with a designated lead, running in an isolated Docker container. The team is the unit of isolation, deployment, and capability scoping.
+A group of agents running in an isolated Docker container. The team is the unit of isolation, deployment, and capability scoping.
 
 - **Slug** -- directory name within parent's `teams/` subdirectory; display name auto-derived
-- **Scope** -- defined by the team lead's skills and definition
-- **Container** -- each team runs in its own Docker container; members execute inside it
-- **Team lead placement** -- the lead always runs in the *parent* container, not the team's own container (see [[Design-Rules]] for invariant details)
+- **Scope** -- defined by the team's skills and agent definitions
+- **Container** -- each team runs in its own Docker container; all agents execute inside it
 
-Teams are recursively nested. Any team can create child teams, which can create their own children, to arbitrary depth. The same orchestration pattern applies at every level. Safety limits (`max_depth`, `max_teams`) are configurable to prevent runaway nesting.
+Teams are recursively nested. The main assistant can create child teams to arbitrary depth. The same orchestration pattern applies at every level. Safety limits (`max_depth`, `max_teams`) are configurable to prevent runaway nesting.
 
 ---
 
@@ -173,27 +172,24 @@ See [[Control-Plane]] for the full workspace layout, mounting strategy, and cont
 
 ---
 
-## Team Lead Placement
+## Container Layout
 
-The team lead always runs in the parent container, not the team's own container. This is a structural invariant, not a policy.
+All team agents run in their team's own container. Only the main assistant runs in the root container. There is no team lead role -- the main assistant coordinates all teams directly.
 
 ```
 Root Container:
-  +-- Main Assistant (agent)
-  +-- Team-A Lead (agent)       <-- leads Team A, runs HERE
-  +-- Team-B Lead (agent)       <-- leads Team B, runs HERE
+  +-- Main Assistant (agent)    <-- only agent in root
 
 Team-A Container:
   +-- Member-1 (agent)
   +-- Member-2 (agent)
-  +-- Sub-Team-A1 Lead (agent)  <-- leads Sub-Team-A1, runs HERE
 
 Sub-Team-A1 Container:
   +-- Member-3 (agent)
   +-- Member-4 (agent)
 ```
 
-This placement ensures that the lead has direct access to both its parent's context (the container it runs in) and its team's workspace (visible as a subdirectory). The lead acts as a bridge between layers of the hierarchy.
+The main assistant dispatches tasks to team members via root's WebSocket hub. Members escalate directly to the main assistant when blocked.
 
 ---
 
@@ -244,14 +240,11 @@ graph TB
         WS["WebSocket Hub"]
         API["REST API"]
         DB["SQLite"]
-        TLA["Team-A Lead"]
-        TLB["Team-B Lead"]
     end
 
     subgraph TeamA["Team-A Container"]
         A1["Member 1"]
         A2["Member 2"]
-        TLA1["Sub-Team-A1 Lead"]
     end
 
     subgraph TeamB["Team-B Container"]
@@ -267,15 +260,12 @@ graph TB
     User --> Channels
     Channels --> MA
     MA --> WS
-    WS --> TLA
-    WS --> TLB
-    TLA --> A1
-    TLA --> A2
-    TLA --> TLA1
-    TLA1 --> SA1
-    TLA1 --> SA2
-    TLB --> B1
-    TLB --> B2
+    WS --> A1
+    WS --> A2
+    WS --> B1
+    WS --> B2
+    WS --> SA1
+    WS --> SA2
 
     style Root fill:#f5f5f5,stroke:#616161
     style TeamA fill:#e8f5e9,stroke:#2e7d32
@@ -284,7 +274,7 @@ graph TB
     style Channels fill:#fce4ec,stroke:#b71c1c
 ```
 
-All inter-container communication flows through the root's WebSocket hub. There is no direct container-to-container communication. The root container runs the control plane services (API, database, WebSocket hub, channel adapters) in addition to hosting the main assistant and team lead agents.
+All inter-container communication flows through the root's WebSocket hub. There is no direct container-to-container communication. The root container runs the control plane services (API, database, WebSocket hub, channel adapters) and hosts the main assistant.
 
 ---
 
@@ -314,7 +304,7 @@ Physical disk mirrors team hierarchy. Parent containers see descendant workspace
 
 ### 6. Chain of Command
 
-Each team lead creates its own sub-teams and defines their composition. Authority flows top-down: user to main assistant to team leads to members. Escalation flows bottom-up through the same chain. Agents never communicate laterally.
+The main assistant creates teams and dispatches tasks. Authority flows top-down: user to main assistant to members. Escalation flows bottom-up: member to main assistant to user. Agents never communicate laterally.
 
 ### 7. Safety Nets
 

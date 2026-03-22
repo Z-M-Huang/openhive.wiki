@@ -77,11 +77,11 @@ Repeated failures of the same task type indicate a systemic issue rather than a 
 
 ### 3. Escalation Analysis
 
-Patterns in what agents escalate reveal skill gaps. If a team member repeatedly escalates the same category of question, the team lead detects this pattern and proposes a skill or configuration change to handle it directly.
+Patterns in what agents escalate reveal skill gaps. If team members repeatedly escalate the same category of question, the main assistant detects this pattern and proposes a skill or configuration change to handle it directly.
 
 ### 4. Health Monitoring
 
-Heartbeat and health state changes trigger investigation. When a container transitions from `healthy` to `unhealthy` (three missed heartbeats per [[Design-Rules]] CON-06), the responsible lead investigates root cause before the control plane kills the container.
+Heartbeat and health state changes trigger investigation. When a container transitions from `healthy` to `unhealthy` (three missed heartbeats per [[Design-Rules]] CON-06), the main assistant investigates root cause before the control plane kills the container.
 
 ### 5. Log Pattern Recognition
 
@@ -103,7 +103,7 @@ A Slack integration begins returning `401 Unauthorized` on every `post_message` 
 
 ```mermaid
 sequenceDiagram
-    participant Agent as Team Lead
+    participant Agent as Main Assistant
     participant Logs as Daily Logs
     participant Int as Integration Config
     participant User as User
@@ -326,9 +326,9 @@ The pattern for a self-evolution memory entry:
 
 ### Propagation
 
-Team leads can propagate lessons downward to member agents. When a lead learns a pattern that applies to its entire team, it updates the team-level context or creates a skill that encodes the lesson. Members pick up the change via hot-reload.
+The main assistant can propagate lessons downward to team member agents. When the main assistant learns a pattern that applies to a team, it updates the team-level context or creates a skill that encodes the lesson. Members pick up the change via hot-reload.
 
-Propagation flows downward only -- consistent with the chain of command. Members do not push lessons to leads; they escalate observations, and the lead decides whether to codify them.
+Propagation flows downward only -- consistent with the chain of command. Members do not push lessons upward directly; they escalate observations, and the main assistant decides whether to codify them.
 
 ### From Lessons to Skills
 

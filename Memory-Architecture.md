@@ -10,19 +10,19 @@ OpenHive uses a four-tier memory model inspired by [OpenClaw](https://docs.openc
 
 ## Four-Tier Memory Model
 
-### Tier 1: Session Continuity (within one connection)
+### Tier 1: Session Continuity (within one SDK query)
 
-Within a single CLI or channel connection, the agent maintains full conversation history via the Claude Agent SDK's session mechanism.
+Within a single `query()` call, the SDK maintains full conversation context for multi-turn tool use. This is limited to one query — it does NOT span multiple messages within the same WebSocket connection.
 
 | Aspect | Detail |
 |--------|--------|
-| **Mechanism** | SDK `continue: true` option resumes the most recent session in the agent's working directory |
-| **Storage** | SDK session file at `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl` |
-| **Scope** | Per-agent, per-connection |
-| **Lifetime** | Lost on disconnect (ephemeral by design) |
-| **Provider dependency** | None — session state is local (managed by SDK filesystem), not API-side |
+| **Mechanism** | SDK `query()` internal context within a single invocation |
+| **Storage** | In-memory during the query execution |
+| **Scope** | Per-agent, per-query |
+| **Lifetime** | Lost when the query completes |
+| **Provider dependency** | None — managed by SDK internally |
 
-**Example:** Within one CLI session, the user says "My name is Mark" then "What's my name?" — the agent remembers without needing any tool call.
+**Important:** `dispatchTask()` always passes `sessionId: undefined`, so each message from the user starts a fresh SDK query. Cross-message continuity is provided entirely by Tier 2 + Tier 3, not Tier 1.
 
 ### Tier 2: Persistent Memory (MEMORY.md + save_memory)
 
@@ -33,7 +33,7 @@ Long-term facts and preferences are persisted to the agent's `MEMORY.md` file vi
 | **Mechanism** | Dual-write: workspace file (source of truth) + SQLite index (searchable) |
 | **Storage** | `<workspace>/memory/<agent-aid>/MEMORY.md` (curated) |
 | | `<workspace>/memory/<agent-aid>/YYYY-MM-DD.md` (daily append log) |
-| **Injection** | System prompt prepend: `## Your Memory\n{MEMORY.md content}` |
+| **Injection** | System prompt prepend wrapped in `<agent-memory>` delimiters: MEMORY.md + today/yesterday daily logs |
 | **Scope** | Per-agent (INV-07: agent memory is scoped per-agent, not per-team) |
 | **Lifetime** | Persistent across container restarts (bind-mounted workspace) |
 | **Trigger** | Agent proactively calls `save_memory` for important facts |
@@ -63,27 +63,19 @@ When starting a new session (no SDK session to continue), the agent receives a s
 
 Agents can search their memory index using the `recall_memory` MCP tool. This is the programmatic interface to the memory store.
 
-#### Current Implementation (Light)
+#### Implementation (OpenClaw Parity)
+
+Full hybrid search following [OpenClaw's retrieval model](https://docs.openclaw.ai/concepts/memory):
 
 | Aspect | Detail |
 |--------|--------|
-| **Search** | SQLite LIKE-based text matching on memory content |
-| **Filters** | agentAid, teamSlug, created_at (since) |
-| **Ranking** | Newest first, limit parameter |
-| **Performance** | Fast for small memory sets (<1000 entries) |
-
-#### Target Implementation (Future)
-
-Following [OpenClaw's hybrid retrieval model](https://docs.openclaw.ai/concepts/memory):
-
-| Aspect | Detail |
-|--------|--------|
-| **BM25 keyword search** | SQLite FTS5 extension (30% weight) |
-| **Vector similarity** | sqlite-vec extension with embedding vectors (70% weight) |
-| **Temporal decay** | 30-day half-life — recent memories ranked higher |
-| **Reranking** | Maximal Marginal Relevance (MMR) for diversity |
-| **Embedding model** | Local (e.g., all-MiniLM-L6-v2) or provider-based |
-| **Index** | HNSW for approximate nearest neighbor on memory embeddings |
+| **BM25 keyword search** | SQLite FTS5 with Porter stemming (30% weight) |
+| **Vector similarity** | BM25 pre-filter top-100 + in-memory cosine re-rank (70% weight) |
+| **Temporal decay** | Type-based: curated = no decay, daily = 30-day half-life |
+| **Reranking** | Maximal Marginal Relevance (MMR, lambda=0.7) for diversity |
+| **Embedding model** | Provider-based (configured via `embedding_model` in providers.yaml) |
+| **Fallback chain** | hybrid → BM25-only → LIKE-based (graceful degradation) |
+| **Chunk storage** | `memory_chunks` table (id, memory_id FK, content, embedding BLOB, embedding_model) |
 
 ---
 
@@ -91,14 +83,15 @@ Following [OpenClaw's hybrid retrieval model](https://docs.openclaw.ai/concepts/
 
 | Feature | OpenClaw | NanoClaw | OpenHive |
 |---------|----------|----------|----------|
-| Session persistence | JSONL transcript per agent | Per-group session dir | SDK session file + task history |
-| Long-term memory | MEMORY.md + vector+BM25 hybrid | Per-group CLAUDE.md | MEMORY.md + SQLite index |
-| Semantic search | Vector+BM25+MMR+temporal decay | None | Light (LIKE) → Full (FTS5+vector) |
+| Session persistence | JSONL transcript per agent | Per-group session dir | Task history injection (always) |
+| Long-term memory | MEMORY.md + vector+BM25 hybrid | Per-group CLAUDE.md | MEMORY.md + FTS5+vector hybrid |
+| Semantic search | Vector+BM25+MMR+temporal decay | None | FTS5+vector+MMR+type-based decay |
 | Pre-compaction flush | Silent hidden agent turn | N/A | System prompt instruction |
 | Memory scope | Per-agent | Per-group | Per-agent (INV-07) |
-| Cross-session bridge | Session store + memory search | SQLite message log | Task history summary |
-| Memory file format | Markdown (curated + daily) | CLAUDE.md (single file) | Markdown (curated + daily) |
-| Dual-write | File + search index | File + SQLite | File + SQLite |
+| Cross-session bridge | Session store + memory search | SQLite message log | Task history (last 10, user-originated) |
+| Memory file format | Markdown (curated + daily) | CLAUDE.md (single file) | Markdown (curated append + daily) |
+| Dual-write | File + search index | File + SQLite | File (source of truth) + SQLite (index) |
+| Lifecycle mgmt | Unknown | None | RetentionWorker: 90-day daily log, 30-day soft-delete purge |
 
 ---
 

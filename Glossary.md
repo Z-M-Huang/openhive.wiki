@@ -20,12 +20,11 @@ Canonical definitions for domain-specific terms used throughout the OpenHive wik
 | **Invariant** | A rule enforced by code that cannot be violated (e.g., single-writer SQLite, container isolation). See [[Design-Rules]]. |
 | **JID** | Chat/channel conversation identifier, prefixed by channel type (e.g. `discord:123456`). |
 | **KeyManager** | Infrastructure component that manages the credential vault. Encrypts secrets with AES-256-GCM. Resolves `_env` suffix references in integration and plugin configs. |
-| **Lead** | The agent designated as a team's leader. Receives tasks routed to the team and delegates to members. |
-| **Main Assistant** | The primary agent running in the root container. Handles user-facing conversation, top-level routing, team creation, and plugin authorship. The only agent authorized to create plugins. |
+| **Main Assistant** | The primary agent running in the root container. Handles user-facing conversation, top-level routing, team creation, task dispatch, and plugin authorship. The only agent with full tool access. |
 | **MCP** | Model Context Protocol -- standard for tool servers. OpenHive exposes ~22 built-in tools via an in-process MCP server (`openhive-tools`). |
 | **MCP Tool** | A Model Context Protocol tool exposed to agents for I/O operations (~22 tools in v2). See [[MCP-Tools]]. |
 | **MCPBridge** | Forwards tool calls from the in-process MCP server over WebSocket to root's backend handler. Correlates responses by `call_id`. |
-| **Member** | An agent within a team that is not the lead. Receives tasks from the lead and reports results back. |
+| **Member** | An agent within a team. Receives tasks from the main assistant and reports results back. Has access to 8 tools including `dispatch_subtask` for intra-team work. |
 | **MEMORY.md** | Agent's curated long-term memory file, injected into the system prompt at task start. Written via the `save_memory` tool. |
 | **MessageRouter** | Infrastructure component in root that routes inbound channel messages to the correct team orchestrator via WebSocket. Implements two-tier routing (config-defined + LLM fallback). |
 | **MetricsEmitter** | Future plugin interface for exporting runtime metrics to external monitoring systems (Prometheus, Datadog, etc.). See [[Plugin-System]]. |
@@ -39,7 +38,7 @@ Canonical definitions for domain-specific terms used throughout the OpenHive wik
 | **SKILL.md** | Skill definition file -- YAML frontmatter (`name`, `description`, `model`, `allowed-tools`) plus a Markdown body with skill instructions. |
 | **Staged Lifecycle** | The propose, validate, smoke test, approve, activate pipeline for integrations. See [[Self-Developing-Integrations]]. |
 | **Task** | A unit of work assigned to an agent. Has a status lifecycle: `pending` to `active` to `completed` or `failed`. |
-| **Team** | A group of agents with a lead and zero or more members. Each team runs in its own Docker container with an isolated workspace. |
+| **Team** | A group of member agents running in their own Docker container with an isolated workspace. |
 | **TID** | Team Identifier -- unique ID. Format: `tid-name-hexchars` (e.g. `tid-backend-a1b2c3d4`). |
 | **TriggerScheduler** | Infrastructure component that manages timer-based triggers (cron), webhook endpoints, channel event subscriptions, and task completion listeners. Fires trigger events into the task dispatch flow. |
 | **TriggerSource** | Future plugin interface for event-driven agent activation from external sources (Redis pub/sub, S3 bucket watch, etc.). See [[Plugin-System]]. |

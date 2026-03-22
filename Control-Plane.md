@@ -140,7 +140,7 @@ Workspaces are recursively nested under `.run/workspace/`. Each team's workspace
 |   |   +-- plugins/
 |   |   |   +-- sinks/
 |   |   +-- teams/
-|   |       +-- team-a1/                  <- created by Team A's leader
+|   |       +-- team-a1/                  <- sub-team of Team A
 |   |           +-- .claude/
 |   |           |   +-- agents/
 |   |           |   +-- skills/
@@ -155,7 +155,7 @@ Workspaces are recursively nested under `.run/workspace/`. Each team's workspace
 Key properties:
 
 - Physical disk mirrors team hierarchy. Team A1's workspace is physically nested under Team A's workspace.
-- Each team lead creates sub-teams within its own `workspace/teams/` directory.
+- The main assistant creates sub-teams; workspaces nest under the parent's `teams/` directory.
 - Root workspace is the top level (`.run/workspace/`).
 - Parent teams can see child team files (Team A sees Team A1 at `/app/workspace/teams/team-a1/`).
 - Sibling teams cannot see each other (Team A cannot see Team B's workspace).
@@ -182,7 +182,7 @@ When a new team is requested, workspace creation follows a validated chain throu
 
 ```mermaid
 flowchart TD
-    REQ["User requests team<br/>or lead decides to create sub-team"]
+    REQ["User requests team<br/>or main assistant decides to create"]
     VALIDATE["Root validates:<br/>depth limit (CON-01),<br/>team count (CON-02),<br/>slug uniqueness"]
     MKDIR["Workspace directory created<br/>under parent teams/ dir"]
     CONFIG["Config files generated:<br/>CLAUDE.md from template,<br/>agent definitions from template,<br/>team.yaml"]
@@ -207,10 +207,10 @@ The TeamProvisioner handles workspace scaffolding. For each new team it creates:
 1. **Workspace directory** under the parent's `teams/` directory.
 2. **`.claude/` structure** with `agents/` and `skills/` subdirectories.
 3. **CLAUDE.md** generated from the `team-claude-md.tmpl` template, populated with team purpose, delegation instructions, and parent context.
-4. **Agent definitions** generated from the `agent-definition.tmpl` template for the team lead and any initial members.
-5. **team.yaml** with team metadata (slug, parent, lead AID, creation timestamp).
+4. **Agent definitions** generated from the `agent-definition.tmpl` template for the initial member agents.
+5. **team.yaml** with team metadata (slug, parent, creation timestamp).
 
-Workspace inherits parent team's context (the lead runs in the parent container and has access to parent workspace) but is isolated at the container level (INV-08). The team container can only see its own workspace mount.
+Workspace is isolated at the container level (INV-08). The team container can only see its own workspace mount.
 
 ---
 
@@ -248,12 +248,12 @@ There is no direct container-to-container communication (INV-03). For the WebSoc
 
 Messages only flow along the team hierarchy:
 
-- **Parent to child.** A team lead dispatches work to members in its team's container.
-- **Child to parent.** A member escalates to its team lead, which runs in the parent container.
-- **Cross-team messages** must travel up to the nearest common ancestor and back down. There is no shortcut.
+- **Main assistant to members.** The main assistant dispatches work to members in team containers.
+- **Members to main assistant.** Members escalate to the main assistant via root.
+- **Cross-team messages** must travel through the main assistant. There is no direct team-to-team communication.
 - **Root can reach any container** directly because it is the ancestor of all teams.
 
-This means a Team A member cannot send a message to a Team B member without the message traveling up through Team A's lead to root (or the main assistant), then down through Team B's lead. Root enforces this at the routing layer.
+This means a Team A member cannot send a message to a Team B member without the message traveling through root to the main assistant, then back down through root to Team B. Root enforces this at the routing layer.
 
 ### Channel Adapters
 
@@ -285,6 +285,16 @@ Core functions:
 - **Escalation routing.** Routes escalations upward through the hierarchy, tracking each hop with correlation IDs.
 
 The orchestrator runs in all containers but with different capabilities. In non-root containers, it handles local agent execution and forwards cross-container operations to root via WebSocket. In root, it has full access to Docker, SQLite, and the message hub.
+
+### Coordinator-Aware Dispatch and Escalation
+
+When a team designates a coordinator (via `coordinator_aid` in `create_team` or `is_coordinator` in `create_agent`), the orchestrator adjusts two behaviors:
+
+**Dispatch preference.** `getDispatchTarget` checks whether the team has a coordinator. If one exists and is idle, the coordinator receives the task. If the coordinator is busy, the orchestrator falls back to normal member selection. This is a preference, not a hard rule -- the coordinator is still a regular member.
+
+**Escalation routing.** When a member escalates, the control plane checks whether the member's team has a coordinator. If so, the escalation routes to the coordinator first. The coordinator can resolve the escalation (sending `escalation_response` back down) or re-escalate upward to the main assistant. If the team has no coordinator, escalations go directly to the main assistant as before.
+
+Coordinator behavior -- how it triages incoming tasks, when to re-dispatch vs. handle directly, when to re-escalate -- is defined by the `team-coordination` skill, not by infrastructure code (INV-09). The orchestrator only provides the routing preference; all decision-making lives in the skill layer.
 
 ---
 
@@ -616,8 +626,7 @@ When a team is deleted, the system performs a cascading cleanup.
 
 ### Cascade Rules
 
-- **Delete team implies delete lead.** The lead agent is owned by the team; it cannot exist without the team.
-- **Delete lead implies delete team.** The team cannot function without its lead. This is bidirectional.
+- **Delete team implies delete all member agents.** Member agents are owned by the team; they cannot exist without it.
 - **Physical cascade.** Deleting a team workspace directory physically removes all nested child team workspaces (they are subdirectories).
 - **Soft delete.** Archived workspaces are retained for a configurable period before permanent removal.
 - **Memory entries.** Agent memory entries are cascade-deleted when their owning agent is deleted.
@@ -661,7 +670,7 @@ When root restarts (crash, upgrade, or manual restart), it must reconstruct its 
 2. **Container scan.** Root queries the Docker API for existing containers on the `openhive-network`. Containers that are still running are identified by their labels.
 3. **WebSocket reconnect.** Running containers detect the lost WebSocket connection and attempt to reconnect. Root accepts these reconnections and re-authenticates each container.
 4. **State rebuild.** Root rebuilds its in-memory state: org chart, health tracking, dedup sets, and advisory locks.
-5. **Task recovery.** Tasks that were `active` at the time of the crash are marked as `failed` with a `recovery` reason. The orchestrator can retry them via the existing failed → pending transition if retries remain, or escalate to the lead if retries are exhausted.
+5. **Task recovery.** Tasks that were `active` at the time of the crash are marked as `failed` with a `recovery` reason. The orchestrator can retry them via the existing failed → pending transition if retries remain, or escalate to the main assistant if retries are exhausted.
 6. **Health monitoring resumes.** Heartbeat tracking restarts. Containers that did not reconnect within the threshold are marked unreachable and go through normal recovery.
 
 ### Durability Guarantees
