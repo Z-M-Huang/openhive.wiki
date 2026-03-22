@@ -204,7 +204,7 @@ maxTurns: 50                       # optional, defaults to 50
 
 **Key constraints:**
 
-- `allowed_tools` is a **deny-by-default allowlist**. If a tool is not listed, the team cannot use it. Glob patterns (e.g., `mcp__loggly-mcp__*`) are supported.
+- `allowed_tools` defines what the team can use. Enforcement is via the SDK's `canUseTool` callback (not `allowedTools`, which only auto-approves). The callback checks each tool call against this list and denies unlisted tools. Glob patterns (e.g., `mcp__loggly-mcp__*`) are supported.
 - `secret_refs` are **names**, not values. The Org MCP resolves them from `/data/secrets/{team}.env` at spawn time.
 - `provider_profile` selects from centrally approved profiles. Teams cannot specify raw API URLs or keys.
 - `scope` drives automated admission control in the Org MCP before the task reaches the agent.
@@ -428,7 +428,7 @@ This is an explicit design choice: the trust boundary is the container. Within i
 |---|---|---|
 | File system boundaries | `cwd` per session | SDK `cwd` option + PreToolUse hook blocks path traversal |
 | Secret scoping | Secret refs resolved per team | Org MCP resolves from `/data/secrets/{team}.env` at spawn |
-| Tool access | Deny-by-default allowlists | Org MCP validates `allowed_tools` from config.yaml at spawn |
+| Tool access | Deny-by-default via `canUseTool` callback | SDK `canUseTool` checks each tool call against config.yaml `allowed_tools`; unlisted tools denied |
 | MCP server access | Scoped MCP servers per team | Only servers listed in team's config.yaml are attached |
 | Communication boundaries | Org tree validation | Org MCP enforces parent/child only for all messaging tools |
 | Behavioral constraints | Rules (systemPrompt per team) | Rule cascade loaded at spawn |
@@ -441,7 +441,7 @@ Invariant enforcement uses three layers:
 
 1. **SDK hooks (PreToolUse / PostToolUse)** -- intercept tool calls before and after execution; block workspace escapes, audit timing
 2. **Tool handler validation** -- Org MCP tools validate caller identity, parent-child relationships, scope admission
-3. **Log transport middleware** -- credential-scrubbing transport strips secret values from all output before it reaches any log sink
+3. **Credential scrubbing** -- SDK `stderr` callback + Pino transport strip secret values from all output before it reaches any log sink
 4. **Post-execution audit** -- structured logging of all operations for review
 
 No single layer is trusted alone.
@@ -512,12 +512,27 @@ The Org MCP creates each team session using the Claude Agent SDK's `query()` fun
 const teamSession = query({
   prompt: initialTask,
   options: {
-    systemPrompt: loadRules(teamConfig.name),       // concatenated rule cascade
-    mcpServers: buildMcpConfig(teamConfig),          // from config.yaml mcp_servers
-    env: resolveSecretRefs(teamConfig.secret_refs),  // from /data/secrets/{team}.env
+    // --- Prompt & Rules ---
+    systemPrompt: {
+      type: "preset",
+      preset: "claude_code",
+      append: loadRules(teamConfig.name),             // append rule cascade to Claude Code's built-in prompt
+    },
+    settingSources: ["project"],                       // loads CLAUDE.md from workspace
+
+    // --- Tools & Permissions ---
+    tools: { type: "preset", preset: "claude_code" }, // provides Read/Write/Edit/Bash/Glob/Grep/etc.
+    permissionMode: "bypassPermissions",              // autonomous sessions — no interactive prompts
+    allowDangerouslySkipPermissions: true,            // required with bypassPermissions
+    canUseTool: buildToolAllowlist(teamConfig),        // deny-by-default: only config.yaml allowed_tools pass
+
+    // --- Environment ---
+    mcpServers: buildMcpConfig(teamConfig),            // from config.yaml mcp_servers
+    env: resolveSecretRefs(teamConfig.secret_refs),    // from /data/secrets/{team}.env
     cwd: `/data/teams/${teamConfig.name}/workspace`,
     model: resolveProviderProfile(teamConfig.provider_profile),
-    settingSources: ["project"],                      // loads CLAUDE.md from workspace
+
+    // --- Hooks (invariant enforcement) ---
     hooks: {
       PreToolUse: [
         { matcher: "Read|Write|Edit", hooks: [enforceWorkspaceBoundary] },
@@ -528,14 +543,26 @@ const teamSession = query({
         { matcher: ".*", hooks: [auditLoggerEnd] }
       ]
     },
-    logging: {
-      transport: credentialScrubbingTransport   // log transport middleware; scrubs secrets from all output
-    },
-    agents: loadSubagents(teamConfig.name),           // from subagents/*.md
+
+    // --- Logging & Output ---
+    stderr: credentialScrubbingStderr,                 // scrubs secrets from SDK stderr output
+
+    // --- Subagents ---
+    agents: loadSubagents(teamConfig.name),            // from subagents/*.md
     maxTurns: teamConfig.maxTurns || 50,
   }
 });
 ```
+
+**Key SDK options explained:**
+
+| Option | Purpose |
+|---|---|
+| `tools: { type: "preset", preset: "claude_code" }` | Gives agents access to built-in tools (Read, Write, Edit, Bash, Glob, Grep, etc.) |
+| `systemPrompt: { type: "preset", preset: "claude_code", append: ... }` | Uses Claude Code's default tool instructions + appends our rule cascade |
+| `permissionMode: "bypassPermissions"` | Autonomous sessions run without interactive permission prompts |
+| `canUseTool: buildToolAllowlist(teamConfig)` | **Deny-by-default enforcement.** The SDK's `allowedTools` only auto-approves (doesn't restrict). For true deny-by-default, use `canUseTool` callback that checks against `config.yaml`'s `allowed_tools` list. |
+| `stderr: credentialScrubbingStderr` | Intercepts SDK process output, scrubs secrets before forwarding to application logger |
 
 ### What the SDK Provides (No Custom Code Needed)
 
@@ -647,34 +674,64 @@ Nightly SQLite backup. Backup encryption key stored separately from backup data.
 
 ## Logging
 
-Structured leveled logging with JSON output to stdout.
+**Requirement:** Verbose structured logging for everything. All operations, at all levels, with full context. Logs are the primary debugging tool for an AI-driven system where behavior is non-deterministic.
 
 ### Log Levels
 
-`trace` | `debug` | `info` | `warn` | `error`
+| Level | Purpose | Examples |
+|---|---|---|
+| `trace` | Fine-grained execution detail | Tool input/output, rule loading, prompt assembly, MCP message payloads |
+| `debug` | Internal system decisions | Scope matching results, queue operations, session lifecycle events |
+| `info` | Operational events | Team spawns/shutdowns, task delegation, escalation, trigger fires |
+| `warn` | Recoverable problems | Task retry, session re-spawn, dedup collision, scope ambiguity |
+| `error` | Failures requiring attention | Task permanently failed, session crash, config validation error, hook failure |
 
-Configurable globally and per-team.
+Default level: `info`. Configurable globally (`/data/config/logging.yaml`) and per-team (`config.yaml`).
 
-### What Is Logged
+### What Is Logged (Verbose by Default)
 
-- Team spawns and shutdowns
-- Task delegation and escalation (with correlation IDs)
-- Tool calls (with timing)
-- Hook execution (pass/block decisions)
-- Scope admission results (accept/reject)
-- Trigger fires and dedup decisions
-- Errors and exceptions
+Every operation produces structured log entries:
 
-### Credential Scrubbing
+- **Team lifecycle:** spawn, idle, shutdown, crash, re-spawn (with session duration, task count)
+- **Task flow:** delegation, queue insertion, dispatch, completion, failure, re-queue (with correlation IDs)
+- **Escalation:** escalation sent, received, resolved, timeout (with full escalation chain)
+- **Tool calls:** tool name, input summary, duration, result summary, hook decisions (via PreToolUse/PostToolUse)
+- **Scope admission:** accept/reject with matching keywords and scores
+- **Triggers:** fire, dedup hit, dedup miss, rate limit, dispatch target
+- **Rule loading:** which rules loaded, cascade order, any conflicts detected
+- **MCP operations:** MCP tool calls, MCP server connections/disconnections
+- **Errors:** full stack traces, context, affected team/task/agent
 
-The credential-scrubber is a **log transport middleware** (not an SDK hook). It sits between the logger and the output sink, so every log entry passes through it regardless of source. It:
-- Strips known secret values from all log output before it reaches any transport
-- Uses the `SecretString` class (returns `[REDACTED]` on `toString()`) as a first line of defense
-- Catches any secret values that bypass `SecretString` wrapping (defense in depth)
+### Transports (Dual Output)
 
-### Transport
+Logs go to **two destinations** simultaneously:
 
-Default: stdout (structured JSON) wrapped in `credentialScrubbingTransport`. Additional transports (file, Loggly, etc.) can be added via configuration; all pass through the scrubbing layer.
+1. **stdout** -- Structured JSON via Pino. Default sink. Always active. Enables `docker logs`, log aggregation, and piping to external services.
+2. **SQLite** -- All log entries at `info` level and above persisted to `/data/logs.db` for querying, retention, and replay. Schema: `(timestamp, level, team, task_id, correlation_id, event_type, message, context_json)`.
+
+Users can add additional transports (Loggly, file rotation, etc.) via `/data/config/logging.yaml`:
+
+```yaml
+# /data/config/logging.yaml
+level: info                    # global default
+transports:
+  stdout: { enabled: true }    # always on
+  sqlite: { enabled: true, retention_days: 30 }
+  # loggly: { enabled: true, token_ref: LOGGLY_TOKEN, subdomain: mycompany }
+teams:
+  operations: { level: debug } # per-team override
+```
+
+### Credential Scrubbing (Hard Requirement)
+
+All log output is scrubbed before reaching ANY transport:
+
+1. **`SecretString` class** -- wraps all secret values; `toString()` returns `[REDACTED]`. First line of defense.
+2. **SDK `stderr` callback** -- intercepts SDK process output, scrubs known secret patterns before forwarding to Pino.
+3. **Pino scrubbing transport** -- final layer: regex-based scrubbing of any remaining secret patterns in serialized log output before writing to stdout or SQLite.
+4. **PostToolUse hooks** -- can scrub tool results before they enter the conversation context.
+
+No secret value ever appears in any log transport.
 
 ---
 
@@ -776,8 +833,8 @@ Total codebase: ~2,000-3,000 lines of TypeScript. Everything else is rules (mark
 src/hooks/
 ├── workspace-boundary.ts    # PreToolUse: block file access outside team's cwd
 ├── audit-logger.ts          # PreToolUse: log task start; PostToolUse: log completion + timing
-├── credential-scrubber.ts   # Log transport middleware: strip secret values from all output
-└── index.ts                 # Exports all hooks and transports by name
+├── credential-scrubber.ts   # stderr callback + Pino transport: strip secret values from all output
+└── index.ts                 # Exports all hooks and scrubbing utilities by name
 ```
 
 Hooks are TypeScript code in the codebase, referenced by name in config. They cascade like rules: global hooks apply to all teams, parent hooks cascade to children.
