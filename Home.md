@@ -1,56 +1,31 @@
-# OpenHive Framework
+# OpenHive v3
 
-**Skill-centric AI agent orchestration.**
+AI agent orchestration platform with a hierarchical team structure. User talks to an assistant via messaging channels. The assistant manages a tree of autonomous teams — each team is a Claude Agent SDK session with its own rules, skills, and capabilities.
 
----
+## Architecture
 
-> **Core shift (v2):** "LLM decides (guided by skills), code provides I/O + guardrails."
+OpenHive v3 is a rules-first system. Behavior is defined in markdown rule files. Code handles only what rules cannot: channel I/O, invariant enforcement, and session lifecycle.
 
-The framework inverts the traditional approach: instead of hard-coded control flow driving an LLM, the LLM drives execution through declarative skill definitions while deterministic code handles tool I/O, validation, and safety boundaries.
+- **~2,000-3,000 lines** of TypeScript (channels, control plane, hooks, triggers)
+- **~50-100 rule files** (agent behavior, team policies, skills, escalation)
+- **Claude Agent SDK** as the execution platform
 
----
+See [[Architecture]] for the full technical reference.
 
-## Architecture at a Glance
+## Core Concepts
 
-```
-+-----------------------------------------+
-|              SKILLS LAYER               |
-|  Declarative definitions, prompts,      |
-|  routing rules, capability metadata     |
-+-----------------------------------------+
-|            MCP TOOLS LAYER              |
-|  Standardized tool interfaces, schema   |
-|  validation, self-developing bridges    |
-+-----------------------------------------+
-|         INFRASTRUCTURE LAYER            |
-|  Control plane, WebSocket protocol,     |
-|  database, configuration, auth          |
-+-----------------------------------------+
-```
-
-**Skills** declare what the agent can do. **MCP Tools** provide the standardized interface for how it interacts with the world. **Infrastructure** ensures reliable, observable execution underneath.
-
----
-
-## Reading Paths
-
-| Path | Start here | Then read |
-|---|---|---|
-| **Concepts** | [[Vision]] | [[Agent-as-Feature]], [[Self-Evolution]] |
-| **Architecture** | [[Architecture]] | [[Extensibility]], [[Design-Rules]], [[Architecture-Decisions]] |
-| **Skills & Tools** | [[Skill-Standards]] | [[MCP-Tools]], [[Self-Developing-Integrations]], [[Plugin-System]] |
-| **Infrastructure** | [[Control-Plane]] | [[WebSocket-Protocol]], [[Configuration-Schemas]], [[Database-Schema]] |
-| **Reference** | [[Glossary]] | [[Technology-Stack]], [[Testing-Standards]] |
-
----
-
-## All Pages
-
-| Section | Pages |
+| Concept | Description |
 |---|---|
-| **Navigation** | [[Home]], [[_Sidebar]] |
-| **Concepts** | [[Vision]], [[Agent-as-Feature]], [[Self-Evolution]] |
-| **Architecture** | [[Architecture]], [[Extensibility]], [[Design-Rules]], [[Architecture-Decisions]] |
-| **Skills & Tools** | [[Skill-Standards]], [[MCP-Tools]], [[Self-Developing-Integrations]], [[Plugin-System]] |
-| **Infrastructure** | [[Control-Plane]], [[WebSocket-Protocol]], [[Configuration-Schemas]], [[Database-Schema]] |
-| **Reference** | [[Testing-Standards]], [[Glossary]], [[Technology-Stack]] |
+| **Team** | An autonomous unit with its own rules, skills, secrets, and workspace. Runs as a Claude Agent SDK `query()` session. |
+| **Organization MCP Server** | The control plane. Manages team hierarchy, messaging, escalation, task queues, and scope validation. |
+| **Rules** | Markdown files that define behavior. Three types: global rules, `org-rules/` (cascade to sub-teams), and `team-rules/` (team-only). |
+| **Skills** | Step-by-step procedures in markdown. Agents follow skills for known tasks. Skills evolve independently. |
+| **Triggers** | Events that dispatch tasks: schedules, messages, keywords, webhooks. |
+
+## Documentation
+
+| Page | Description |
+|---|---|
+| [[Architecture]] | System architecture, data layout, isolation model, SDK integration |
+| [[Rules-Architecture]] | Rule format, cascade, governance, skills, self-evolution |
+| [[Architecture-Decisions]] | ADR log — every design decision with rationale |

@@ -1,531 +1,937 @@
-# Architecture
+# OpenHive v3 Architecture
 
-This page is the technical reference for OpenHive's system architecture. It consolidates the structural design, process flows, state machines, and autonomy mechanisms into a single authoritative source. For the philosophy behind these decisions, see [[Vision]].
+OpenHive v3 is a rules-first agentic system. Behavior lives in markdown rules; infrastructure is minimal TypeScript (~2,000-3,000 lines) built on the Claude Agent SDK. A custom Organization MCP Server acts as the control plane, managing a uniform recursive hierarchy of agent teams running as `query()` sessions inside a single Docker container.
+
+**Core principle:** If behavior can be expressed as a rule, it is a rule -- not code.
 
 ---
 
-## Three-Layer Architecture
+## Table of Contents
 
-OpenHive separates into three layers with strict responsibility boundaries. This is the primary architectural diagram for the system.
+- [Architecture Overview](#architecture-overview)
+- [Uniform Recursive Design](#uniform-recursive-design)
+- [Organization MCP Server (Control Plane)](#organization-mcp-server-control-plane)
+- [Team Configuration](#team-configuration)
+- [Secrets Management](#secrets-management)
+- [Provider Profiles](#provider-profiles)
+- [Rule Cascade](#rule-cascade)
+- [Skills and Subagents](#skills-and-subagents)
+- [Trigger Engine](#trigger-engine)
+- [Isolation Model](#isolation-model)
+- [Task Queue](#task-queue)
+- [Memory System](#memory-system)
+- [SDK Integration](#sdk-integration)
+- [Workflow Durability and Recovery](#workflow-durability-and-recovery)
+- [Logging](#logging)
+- [Data Layout](#data-layout)
+- [Code Inventory](#code-inventory)
+- [Escalation Scenarios](#escalation-scenarios)
+
+---
+
+## Architecture Overview
 
 ```mermaid
 graph TB
-    subgraph Skills["Skills Layer (20-30 SKILL.md files)"]
-        direction LR
-        S1["Orchestration Skills<br/>task decomposition, routing,<br/>escalation policy, team creation"]
-        S2["Agent Behavior Skills<br/>communication, error handling,<br/>memory, task completion"]
-        S3["Integration Playbooks<br/>email, calendar, APIs,<br/>social media, webhooks"]
-    end
+    subgraph container["Single Docker Container"]
+        direction TB
 
-    subgraph Tools["MCP Tools Layer (~22 tools)"]
-        direction LR
-        T1["Team Management<br/>create_team, create_agent,<br/>get_team, inspect_topology"]
-        T2["Task Management<br/>create_task, dispatch_subtask,<br/>update_task_status, escalate"]
-        T3["Communication<br/>send_message,<br/>register_webhook"]
-        T4["Memory & Integration<br/>save_memory, recall_memory,<br/>create_integration"]
-    end
-
-    subgraph Infra["Infrastructure Layer (~4,000-5,000 lines TypeScript)"]
-        direction LR
-        I1["Control Plane<br/>orchestrator, router,<br/>event bus, org chart"]
-        I2["Containers<br/>Docker lifecycle,<br/>workspace mounts,<br/>health checks"]
-        I3["Channels<br/>Discord, WhatsApp,<br/>email adapters"]
-        I4["Storage<br/>SQLite + Drizzle ORM,<br/>file workspaces"]
-        I5["Security<br/>AES-256-GCM,<br/>scope enforcement,<br/>audit logging"]
-    end
-
-    Skills -- "LLM reads skills,<br/>calls tools" --> Tools
-    Tools -- "tools execute against<br/>infrastructure" --> Infra
-
-    style Skills fill:#e8eaf6,stroke:#283593
-    style Tools fill:#e3f2fd,stroke:#1565c0
-    style Infra fill:#fce4ec,stroke:#b71c1c
-```
-
-**Skills** define what agents do and when. **MCP Tools** provide validated, schema-checked I/O between the LLM and infrastructure. **Infrastructure** enforces invariants, manages lifecycle, and persists state. Behavioral decisions live in skills; structural guarantees live in code. See [[Vision]] for the invariants-vs-policies framework that governs this split.
-
----
-
-## Control Plane Philosophy
-
-The root container runs the control plane. It is not a message bus or pass-through proxy. It actively orchestrates, validates, and audits every operation that crosses a container boundary.
-
-Responsibilities exclusive to the root container:
-
-- Inter-container message routing via WebSocket hub
-- Hierarchy enforcement and authorization (org chart)
-- Global task state tracking (task DAG with dependencies)
-- Container lifecycle management (create, start, stop, health, cleanup)
-- Database persistence (SQLite, single writer)
-- Channel adapters (Discord, WhatsApp, API, CLI)
-- Event bus (pub/sub, relayed to web portal)
-- Escalation and audit logging
-
-Every non-root container connects to root via a single WebSocket. There is no direct container-to-container communication.
-
-For full control plane internals -- workspace layout, container provisioning, WebSocket hub, org chart management -- see [[Control-Plane]].
-
----
-
-## Two-Tier Routing
-
-When a message arrives that needs to be dispatched to a team, the system uses a two-tier approach to determine the target.
-
-**Tier 1 -- Known routes (code, deterministic).** The control plane checks the incoming message against configuration-defined mappings. These are explicit team slug associations defined in trigger configs or routing rules (e.g., `github.push` webhook routes to `code-review-team`). This tier is instant, requires no LLM call, and handles recurring patterns.
-
-**Tier 2 -- Novel/ambiguous routes (LLM, judgment).** When no configuration mapping matches, the main assistant evaluates the message using its routing skill. It considers available teams (via `inspect_topology` / `get_team`), their scopes, and the message intent, then makes a judgment call. This tier handles first-time requests, multi-team tasks, and nuanced intent.
-
-The two tiers form a decision tree:
-
-```mermaid
-flowchart TD
-    MSG["Incoming message / event"]
-    CHECK{"Config-defined<br/>route exists?"}
-    KNOWN["Tier 1: Deterministic dispatch<br/>to mapped team"]
-    LLM["Tier 2: Main assistant<br/>evaluates with routing skill"]
-    MATCH{"Existing team<br/>fits scope?"}
-    DISPATCH["Dispatch to<br/>existing team"]
-    PARTIAL{"Partial fit?"}
-    ASK["Ask user:<br/>extend team or<br/>create new?"]
-    CREATE["Create new team"]
-
-    MSG --> CHECK
-    CHECK -- "Yes" --> KNOWN
-    CHECK -- "No" --> LLM
-    LLM --> MATCH
-    MATCH -- "Yes" --> DISPATCH
-    MATCH -- "No" --> PARTIAL
-    PARTIAL -- "Yes" --> ASK
-    PARTIAL -- "No" --> CREATE
-```
-
-Over time, agents can propose new slug mappings to shift more traffic from Tier 2 to Tier 1, reducing LLM overhead for recurring patterns.
-
----
-
-## Dispatch Chain
-
-Top-down task flow from user to executing agents. This is the authoritative sequence for how work moves through the hierarchy.
-
-```mermaid
-sequenceDiagram
-    participant User as User
-    participant CH as Channel Adapter
-    participant MA as Main Assistant
-    participant Root as Root WS Hub
-    participant TM as Team Members
-
-    User->>CH: Send message
-    CH->>CH: Store in DB
-    CH->>MA: Route to main assistant
-    MA->>MA: Analyze intent, determine target team
-    MA->>Root: create_task (team slug, prompt)
-    Root->>Root: Validate authorization (org chart)
-    Root->>TM: task_dispatch via WS
-    TM->>TM: Execute work
-    TM->>Root: dispatch_subtask (if needed)
-    Root->>TM: task_dispatch via WS (subtask)
-    TM-->>Root: task_result
-    Root-->>MA: Return result
-    MA-->>CH: Response
-    CH-->>User: Reply via channel
-```
-
-Key properties:
-
-- Every dispatch crosses the root WebSocket hub, where it is authorized and logged.
-- The main assistant decomposes tasks and dispatches to team members; members execute leaf work and can dispatch subtasks within their team.
-- Results flow back to the main assistant through root for consolidation and user response.
-
----
-
-## Escalation Chain
-
-Bottom-up escalation when an agent is blocked. This is the authoritative sequence -- it replaces three separate descriptions in v1.
-
-**Escalation path:** member → coordinator (if team has one) → main assistant → user.
-
-A **coordinator** is a regular team member designated to receive dispatch preference and serve as the first escalation hop within its team. The coordinator has no special role type -- it is a member with the `is_coordinator` flag. Coordinator behavior (how to triage, when to re-dispatch vs. escalate further) is defined by the `team-coordination` skill, not by code (INV-09). If a team has no coordinator, escalations go directly to the main assistant.
-
-```mermaid
-sequenceDiagram
-    participant Agent as Member Agent
-    participant Orch as Container Orchestrator
-    participant Root as Root WS Hub
-    participant Coord as Coordinator (if present)
-    participant MA as Main Assistant
-    participant User as User (Channel)
-
-    Agent->>Orch: escalate (beyond scope)
-    Note over Agent: Task paused → status: escalated
-    Orch->>Root: escalation (correlationId, direction: up)
-    Root->>Root: Log to DB (source, dest, level, context)
-
-    alt Team has coordinator
-        Root->>Coord: Route to coordinator
-        alt Coordinator resolves
-            Coord-->>Root: escalation_response (correlationId, direction: down)
-            Root-->>Orch: Route answer
-            Orch-->>Agent: Answer received
-            Note over Agent: Task resumes → status: active
-        else Coordinator re-escalates
-            Coord->>Root: escalation (correlationId, direction: up)
-            Root->>MA: Route to main assistant
+        subgraph process["Main Process (~2,000-3,000 lines TypeScript)"]
+            bootstrap["Bootstrap"]
+            channels["Channel Adapters<br/>Discord / CLI / Slack"]
+            orgmcp["Organization MCP Server<br/>(Control Plane)"]
+            hooks["SDK Hook Functions"]
+            triggers["Trigger Engine"]
+            sqlite["SQLite State Store"]
         end
-    else No coordinator
-        Root->>MA: Route to main assistant
+
+        subgraph sessions["Agent Sessions (query() calls)"]
+            main["Main Agent Session<br/>cwd: /data/main/workspace<br/>MCP: org, channels, sqlite, fs, doc"]
+
+            eng["Engineering Session<br/>cwd: /data/teams/engineering/workspace<br/>MCP: org, fs-scoped, doc"]
+
+            ops["Operations Session<br/>cwd: /data/teams/operations/workspace<br/>MCP: org, loggly, fs-scoped, doc"]
+
+            fe["Frontend Session<br/>cwd: /data/teams/frontend/workspace<br/>MCP: org, fs-scoped, doc"]
+        end
+
+        bootstrap --> orgmcp
+        bootstrap --> channels
+        bootstrap --> triggers
+        bootstrap --> hooks
+
+        channels --> main
+        orgmcp --> main
+        orgmcp --> eng
+        orgmcp --> ops
+        orgmcp --> fe
+        triggers --> orgmcp
+        orgmcp --> sqlite
+
+        main -->|"spawn_team / delegate_task"| eng
+        main -->|"spawn_team / delegate_task"| ops
+        eng -->|"spawn_team / delegate_task"| fe
+        eng -->|"escalate"| main
+        fe -->|"escalate"| eng
+        ops -->|"escalate"| main
     end
 
-    alt Assistant resolves
-        MA-->>Root: escalation_response (correlationId, direction: down)
-        Root-->>Orch: Route answer
-        Orch-->>Agent: Answer received
-        Note over Agent: Task resumes → status: active
-    else Escalate to user
-        MA->>User: Question via channel
-        User-->>MA: Answer
-        MA-->>Root: escalation_response (direction: down)
-        Root-->>Orch: Route answer
-        Orch-->>Agent: Task resumes
-    end
+    users["Users"] --> channels
+    webhooks["Webhooks / Schedules"] --> triggers
 ```
 
-### When Escalation Happens
+Key points:
 
-| Trigger | Description |
-|---|---|
-| Task blocked | Agent lacks information, credentials, or access to proceed |
-| Human input needed | Decision requires user confirmation or preference |
-| Exceeds capability | Task is outside the agent's skill set or model capacity |
-| Policy violation | Action would violate a configured safety boundary |
-| Out-of-scope work | Agent determines the task does not fit the team's purpose (escalates with reason `out_of_scope`) |
-
-### The `escalated` Task State
-
-When an agent calls the `escalate` tool:
-
-1. The agent's current task transitions to `escalated` status and is paused.
-2. The control plane creates an escalation record with a correlation ID.
-3. The escalation routes upward through the chain of command.
-4. Each hop through root's WebSocket hub is logged with source AID, destination AID, correlation ID, direction, and timestamp.
-5. When the answer arrives back, the task transitions back to `active` and the agent receives the response.
-6. Follow-up questions within the same escalation reuse the same correlation ID.
+- **Single container** -- all teams run as SDK `query()` sessions in one process. No Docker-per-team.
+- **Organization MCP Server** -- the control plane. Manages hierarchy, messaging, escalation, task queues, scope admission.
+- **Channel adapters** -- the only component unique to the main agent. Everything else is uniform.
+- **Trigger Engine** -- fires tasks into teams via the Org MCP on schedule, message, keyword, or webhook events.
+- **SQLite** -- durable workflow state (task queues, org tree, dedup). Sessions are disposable.
 
 ---
 
-## Task State Machine
+## Uniform Recursive Design
 
-Tasks follow a strict state machine. This is the authoritative definition -- see [[Database-Schema]] for the corresponding enum and storage details.
+Every team node in the hierarchy is structurally identical: a `query()` session with Org MCP tools. The main agent differs from child teams in exactly one way -- it has channel MCP servers (Discord, CLI, Slack) attached.
 
 ```mermaid
-stateDiagram-v2
-    [*] --> pending
-    pending --> active : Orchestrator dispatches to agent
-    pending --> cancelled : Parent cancels
-    pending --> escalated : All blockers terminal (auto-escalate)
-    active --> completed : Success
-    active --> failed : Agent error or crash
-    active --> cancelled : Parent cancels
-    active --> escalated : Agent calls escalate tool
-    failed --> pending : Retry (if retries remaining)
-    failed --> escalated : No retries left → escalate to main assistant
-    escalated --> pending : Main assistant resolves → re-queued
-    completed --> [*]
-    cancelled --> [*]
+graph TD
+    main["Main Agent<br/>org-mcp + channel-mcp"]
+    teamA["Team A<br/>org-mcp"]
+    teamB["Team B<br/>org-mcp"]
+    ops["Operations<br/>org-mcp + loggly-mcp"]
+    fe["Frontend<br/>org-mcp"]
+    be["Backend<br/>org-mcp + db-mcp"]
+
+    main --> teamA
+    main --> teamB
+    teamA --> ops
+    teamB --> fe
+    teamB --> be
 ```
 
-### States
+Each node can:
 
-| State | Description |
-|---|---|
-| `pending` | Task created, waiting for dispatch to an agent |
-| `active` | Agent is actively working on the task |
-| `completed` | Task finished successfully |
-| `failed` | Agent encountered an error; may retry if retries remain |
-| `escalated` | Agent called escalate; task paused, awaiting resolution from main assistant or user |
-| `cancelled` | Task cancelled by parent or system |
+- **Delegate down** -- send tasks to child teams
+- **Escalate up** -- send issues to its parent
+- **Spawn children** -- create new child teams on demand
+- **Use subagents** -- run focused subtasks within its own session
 
-### Task Dependency Tracking
-
-Tasks can declare dependencies via the `blocked_by` field -- an array of task IDs that must reach a terminal state before this task can transition from `pending` to `active`. The control plane enforces this:
-
-- When a blocking task completes, the control plane checks all tasks it blocks and dispatches any that are now unblocked.
-- Cycle prevention uses depth-first search (DFS) at task creation time. If adding a dependency would create a cycle, the task creation is rejected.
-- If all blocking tasks reach terminal failure states and the blocked task cannot proceed, it auto-escalates.
+Depth is unlimited. A one-layer deployment (main + workers) and a five-layer deployment use the same code paths.
 
 ---
 
-## Agent Autonomy
+## Organization MCP Server (Control Plane)
 
-Agents operate autonomously through three complementary mechanisms: triggers, proactive behavior, and memory. Together these transform the system from purely reactive (user asks, agents work) to event-driven and self-directed.
+The Org MCP Server (~500 lines) is the sole authority for team orchestration. It owns the org tree, enforces parent-child communication boundaries, manages task admission, and provides audit trails.
 
-### Triggers
+### Tools
 
-Triggers are system-level automation that creates tasks based on schedules, external events, or internal signals. They feed into the normal `dispatchTask()` flow -- no special handling or bypass of orchestrator logic.
+| Tool | Purpose | Who Can Call | Enforcement |
+|---|---|---|---|
+| `spawn_team(name, config)` | Create a new `query()` session from config.yaml | Any team (becomes parent) | Records parent-child in org tree. Validates config. |
+| `delegate_task(team, task, priority?)` | Send a task to a child team | Parent of target only | Validates caller is parent. Runs scope admission. Enqueues in priority queue. |
+| `escalate(message)` | Send an issue to the caller's parent | Any team with a parent | Delivers to immediate parent only. Logged with correlation ID. |
+| `send_message(target, msg)` | Direct message to parent or child | Any team | Validates target is caller's direct parent or child. |
+| `get_status(team?)` | Query status of managed teams | Any team | Returns only the caller's own children. Shows queue depth, current task, pending tasks. |
+| `shutdown_team(name)` | End a child team's session | Parent of target only | Persists pending tasks to SQLite. Marks team as idle. |
 
-| Type | Source | Example |
+### Communication Flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Main as Main Agent
+    participant Eng as Engineering
+    participant FE as Frontend
+
+    User->>Main: "Build a login page"
+    Main->>Main: Decide: delegate to Engineering
+    Main->>Eng: delegate_task("engineering", "Build login page")
+    Note over Eng: Scope check passes (accepts: "development")
+    Eng->>Eng: Decide: delegate UI work to Frontend
+    Eng->>FE: delegate_task("frontend", "Build login page UI")
+    FE->>FE: Execute task with react-dev subagent
+    FE-->>Eng: Result: "Login page UI complete"
+    Eng-->>Main: Result: "Login page complete"
+    Main-->>User: "Login page is ready"
+```
+
+### Scope Admission Control
+
+When `delegate_task` is called, the Org MCP runs scope validation **before** dispatching:
+
+1. Extract keywords from the task description
+2. Check against the target team's `scope.accepts` (must match at least one)
+3. Check against `scope.rejects` (must match none)
+4. If no keyword matches either list, the task is admitted (the agent decides)
+5. If rejected, return an error to the caller immediately -- the parent must re-route
+
+---
+
+## Team Configuration
+
+Each team has a `config.yaml` manifest that defines its identity, scope, capabilities, and constraints.
+
+```yaml
+# /data/teams/operations/config.yaml
+name: operations
+parent: main
+description: "Monitors logs and system health"
+
+scope:
+  accepts: ["monitoring", "logging", "alerting", "incident-response", "health-check"]
+  rejects: ["development", "marketing", "finance"]
+
+allowed_tools:                     # deny-by-default allowlist
+  - Read
+  - Glob
+  - Grep
+  - Bash
+  - mcp__loggly-mcp__*             # all tools from loggly MCP server
+
+secret_refs:                       # reference names only -- never inline values
+  - LOGGLY_TOKEN
+  - LOGGLY_SUBDOMAIN
+
+mcp_servers:
+  - loggly-mcp
+
+provider_profile: default-sonnet   # selects from /data/config/providers.yaml
+
+maxTurns: 50                       # optional, defaults to 50
+```
+
+**Key constraints:**
+
+- `allowed_tools` is a **deny-by-default allowlist**. If a tool is not listed, the team cannot use it. Glob patterns (e.g., `mcp__loggly-mcp__*`) are supported.
+- `secret_refs` are **names**, not values. The Org MCP resolves them from `/data/secrets/{team}.env` at spawn time.
+- `provider_profile` selects from centrally approved profiles. Teams cannot specify raw API URLs or keys.
+- `scope` drives automated admission control in the Org MCP before the task reaches the agent.
+
+---
+
+## Secrets Management
+
+Secrets are strictly separated from team manifests.
+
+```
+config.yaml (checked in)          /data/secrets/ (git-ignored)
+─────────────────────────         ────────────────────────────
+secret_refs:                      # /data/secrets/operations.env
+  - LOGGLY_TOKEN          ──────► LOGGLY_TOKEN=abc123
+  - LOGGLY_SUBDOMAIN       ────► LOGGLY_SUBDOMAIN=mycompany
+```
+
+**Resolution flow:**
+
+1. Team's `config.yaml` lists secret reference names in `secret_refs`
+2. At spawn, Org MCP reads `/data/secrets/{team}.env` (plus `/data/secrets/global.env` for shared secrets)
+3. Resolved values are injected into the session's `env` parameter
+4. A `SecretString` class wraps all secret values -- `toString()` returns `[REDACTED]`
+5. The credential-scrubbing log transport middleware strips any leaked secret values from all output before it reaches log sinks
+
+**No secret value ever appears in config.yaml, rule files, or logs.**
+
+---
+
+## Provider Profiles
+
+AI provider configuration is centrally managed. Teams select from approved profiles -- they cannot specify raw API URLs or keys.
+
+```yaml
+# /data/config/providers.yaml (admin-managed)
+profiles:
+  default-sonnet:
+    type: api
+    api_url: "https://api.anthropic.com"
+    api_key_ref: ANTHROPIC_API_KEY    # resolved from /data/secrets/global.env
+    model: "claude-sonnet-4-6-20250514"
+
+  default-haiku:
+    type: api
+    api_url: "https://api.anthropic.com"
+    api_key_ref: ANTHROPIC_API_KEY
+    model: "claude-haiku-4-5-20251001"
+
+  oauth:
+    type: oauth
+    oauth_token_env: "CLAUDE_CODE_OAUTH_TOKEN"
+```
+
+The Org MCP resolves the selected profile at spawn time and sets the appropriate environment variables (`ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_DEFAULT_*_MODELS`) on the session.
+
+---
+
+## Rule Cascade
+
+Rules are markdown files organized in a cascade that flows from global to team-specific. The Org MCP Server concatenates them into the `systemPrompt` at spawn time.
+
+### Loading Order
+
+```
+/data/rules/global/*.md           Global rules (all agents)
+    |
+    v
+/data/main/org-rules/*.md         Main agent org-rules (cascades to all children)
+    |
+    v
+/data/teams/{parent}/org-rules/*.md   Parent org-rules (cascades to children)
+    |
+    v
+/data/teams/{team}/org-rules/*.md     Team org-rules (cascades to this team's children)
+    |
+    v
+/data/teams/{team}/team-rules/*.md    Team-only rules (no cascade)
+```
+
+### Rule Directories
+
+Each team has exactly two rule directories:
+
+| Directory | Scope | Cascades? |
 |---|---|---|
-| `cron` | Time-based schedule (node-cron) | `0 9 * * MON` -- weekly Monday 9 AM report |
-| `webhook` | External HTTP POST to `/api/v1/hooks/<path>` | GitHub PR opened -- route to code-review-team |
-| `channel_event` | Message pattern match in a channel | Support message matching regex -- route to support-team |
-| `task_completion` | Another task finishes | Deploy after build completes |
+| `org-rules/` | This team and all descendants | Yes -- inherited by all sub-teams at any depth |
+| `team-rules/` | This team only | No |
 
-Triggers can be defined at global scope (`openhive.yaml` under `triggers:`) or team scope (`team.yaml` under `triggers:`). For full configuration format, see [[Configuration-Schemas]].
+Global rules in `/data/rules/global/` apply to every agent in the system.
 
-```mermaid
-graph LR
-    Cron["node-cron<br/>(schedule)"]
-    WH["Fastify<br/>(/api/v1/hooks/)"]
-    EB["EventBus<br/>(channel_event,<br/>task_completion)"]
-    TS["TriggerScheduler"]
-    Disp["Orchestrator<br/>.dispatchTask()"]
-    DAG["Task DAG"]
+### Loading Strategies
 
-    Cron --> TS
-    WH --> TS
-    EB --> TS
-    TS -->|"creates task"| Disp
-    Disp --> DAG
+| Source | What It Provides | When Loaded |
+|---|---|---|
+| `systemPrompt` (concatenated cascade) | Core rules from the full cascade | Session start |
+| `settingSources: ["project"]` | CLAUDE.md from workspace directory | Session start |
+| Document MCP server | Detailed reference rules, historical memory | On demand (RAG) |
+| Direct file reads | Team-specific overrides or one-off rules | As needed during execution |
+
+### Example Global Rules
+
+```
+/data/rules/global/
+├── ethics.md               # Behavioral constraints for all agents
+├── sdk-capabilities.md     # What the SDK can and cannot do
+└── escalation-policy.md    # When and how to escalate
 ```
 
-Triggers connect to two-tier routing: a trigger with an explicit `target_team` bypasses the LLM (Tier 1 known route). A trigger without a target team falls through to the main assistant for Tier 2 judgment routing.
+---
 
-### Proactive Behavior
+## Skills and Subagents
 
-Proactive behavior is orchestrator-driven, not agent-driven. Agents do not maintain their own timers. Instead, the control plane manages per-agent intervals and dispatches `proactive_check` tasks when the timer fires and the agent is idle.
+Agent identity and capabilities are deliberately separated:
+
+- **Subagents** (`subagents/*.md`) define **WHO** -- personality, perspective, skill references
+- **Skills** (`skills/*.md`) define **HOW** -- step-by-step procedures for specific tasks
+
+```
+/data/teams/engineering/
+├── subagents/                      # WHO does things
+│   ├── devops.md                   # uses: [deploy, incident-response]
+│   └── reviewer.md                 # uses: [code-review]
+├── skills/                         # HOW to do things
+│   ├── deploy.md
+│   ├── code-review.md
+│   └── incident-response.md
+```
+
+**Design rationale:**
+
+- Change HOW something is done -- edit a single skill file
+- Add a new agent -- create a subagent.md and reference existing skills
+- Same skill reusable across multiple agents
+- Skills evolve independently with governance controls
+- The orchestrator (team session) can also invoke skills directly, not only through subagents
+
+Subagent definitions are loaded into the SDK's `agents` option at session creation. They run within the parent session (same `query()` call) -- instant, no separate session overhead.
+
+---
+
+## Trigger Engine
+
+The Trigger Engine (~250 lines) replaces ad-hoc cron with a formal system supporting multiple trigger types.
+
+### Trigger Types
+
+| Type | Fires When | Example |
+|---|---|---|
+| `schedule` | Cron expression matches | `"0 9 * * *"` (daily at 9am) |
+| `message` | Message matches pattern in a channel | Regex on incoming Discord/Slack messages |
+| `keyword` | Specific keyword detected | `"deploy"`, `"incident"` |
+| `webhook` | HTTP POST received at endpoint | GitHub push event, PagerDuty alert |
+
+### Configuration
+
+```yaml
+# /data/rules/triggers.yaml
+triggers:
+  - name: daily-standup
+    type: schedule
+    config:
+      cron: "0 9 * * 1-5"       # weekdays at 9am
+    team: operations
+    task: "Run daily standup: check system health, report status"
+
+  - name: deploy-keyword
+    type: keyword
+    config:
+      pattern: "^!deploy\\s+"
+      channels: ["engineering"]
+    team: engineering
+    skill: deploy
+    task: "Deploy as requested"
+
+  - name: github-push
+    type: webhook
+    config:
+      path: "/hooks/github"
+      secret_ref: GITHUB_WEBHOOK_SECRET
+    team: engineering
+    task: "Process push event: run tests and report"
+```
+
+### Execution Flow
+
+1. Trigger Engine loads configs from `/data/rules/triggers.yaml` at bootstrap
+2. Registers handlers per trigger type (node-cron for schedules, pattern matchers for messages, HTTP listeners for webhooks)
+3. When a trigger fires, the engine calls `orgMcp.delegateTask(team, task)`
+4. Deduplication is enforced via SQLite -- event IDs with TTLs prevent duplicate processing
+5. Rate limiting per trigger source prevents runaway execution
+
+### TypeScript Interface
+
+```typescript
+interface Trigger {
+  type: 'schedule' | 'message' | 'keyword' | 'webhook';
+  config: TriggerConfig;
+}
+
+interface TriggeredTask {
+  name: string;
+  triggers: Trigger[];
+  team: string;
+  skill?: string;
+  task: string;
+}
+```
+
+---
+
+## Isolation Model
+
+OpenHive v3 uses **cooperative isolation within a trust boundary**. All teams run in the same process -- isolation is enforced by the SDK and Org MCP, not by OS-level mechanisms.
+
+This is an explicit design choice: the trust boundary is the container. Within it, isolation is cooperative and audited, not adversarial.
+
+### Isolation Mechanisms
+
+| Concern | Mechanism | Enforcement Point |
+|---|---|---|
+| File system boundaries | `cwd` per session | SDK `cwd` option + PreToolUse hook blocks path traversal |
+| Secret scoping | Secret refs resolved per team | Org MCP resolves from `/data/secrets/{team}.env` at spawn |
+| Tool access | Deny-by-default allowlists | Org MCP validates `allowed_tools` from config.yaml at spawn |
+| MCP server access | Scoped MCP servers per team | Only servers listed in team's config.yaml are attached |
+| Communication boundaries | Org tree validation | Org MCP enforces parent/child only for all messaging tools |
+| Behavioral constraints | Rules (systemPrompt per team) | Rule cascade loaded at spawn |
+| Shared data | Explicit `/data/shared/` directory | Teams must explicitly place files there; not in any team's cwd |
+| Credential protection | SecretString class + log transport scrubber | Defense in depth: class wrapping + transport-layer scrubbing + audit |
+
+### Defense in Depth
+
+Invariant enforcement uses three layers:
+
+1. **SDK hooks (PreToolUse / PostToolUse)** -- intercept tool calls before and after execution; block workspace escapes, audit timing
+2. **Tool handler validation** -- Org MCP tools validate caller identity, parent-child relationships, scope admission
+3. **Log transport middleware** -- credential-scrubbing transport strips secret values from all output before it reaches any log sink
+4. **Post-execution audit** -- structured logging of all operations for review
+
+No single layer is trusted alone.
+
+---
+
+## Task Queue
+
+Each team has a **priority admission-order queue** managed by the Org MCP in SQLite.
+
+### Behavior
+
+- One active session per team (no duplicate sessions for the same team)
+- `delegate_task` adds tasks to the queue with an optional priority (default: `normal`)
+- Tasks are ordered by priority level, then FIFO within the same priority
+- **No mid-task preemption** -- only pending tasks can be reordered
+- `get_status` returns queue depth, current task, and pending tasks
+- Queue state is durable in SQLite -- survives container restarts
+
+### Priority Levels
+
+| Priority | Use Case |
+|---|---|
+| `critical` | Incidents, security alerts |
+| `high` | User-facing requests, escalations |
+| `normal` | Standard delegated work (default) |
+| `low` | Background maintenance, cleanup |
+
+---
+
+## Memory System
+
+Each team has persistent memory stored on disk. Memory survives session restarts because it is filesystem-based, not tied to SDK sessions.
+
+### Storage Layout
+
+```
+/data/teams/{name}/memory/
+├── MEMORY.md           # Index and recent summary
+├── decisions.md        # Key decisions made by this team
+├── lessons.md          # Lessons learned from past tasks
+```
+
+### Loading Strategy
+
+| Memory Type | Storage | How Loaded | When |
+|---|---|---|---|
+| Recent memories | `MEMORY.md` summary | Appended to `systemPrompt` at spawn | Session start |
+| Historical memories | `decisions.md`, `lessons.md`, etc. | Retrieved via Document MCP (RAG) | On demand during execution |
+| Parent context | Parent team's memory directory | Read-only access | On demand |
+
+**Key constraints:**
+
+- Memory is managed by the Org MCP, not by SDK conventions (`settingSources` is not used for memory)
+- Teams can read (but not write) their parent team's memory for organizational context
+- Retention policy: auto-archive after configurable N days, summarize old memories, lazy RAG loading
+- Memory files are NOT loaded via `settingSources` -- the Org MCP controls what goes into `systemPrompt`
+
+---
+
+## SDK Integration
+
+### Session Spawning
+
+The Org MCP creates each team session using the Claude Agent SDK's `query()` function:
+
+```typescript
+const teamSession = query({
+  prompt: initialTask,
+  options: {
+    systemPrompt: loadRules(teamConfig.name),       // concatenated rule cascade
+    mcpServers: buildMcpConfig(teamConfig),          // from config.yaml mcp_servers
+    env: resolveSecretRefs(teamConfig.secret_refs),  // from /data/secrets/{team}.env
+    cwd: `/data/teams/${teamConfig.name}/workspace`,
+    model: resolveProviderProfile(teamConfig.provider_profile),
+    settingSources: ["project"],                      // loads CLAUDE.md from workspace
+    hooks: {
+      PreToolUse: [
+        { matcher: "Read|Write|Edit", hooks: [enforceWorkspaceBoundary] },
+        { matcher: "Bash", hooks: [enforceWorkspaceBoundary] },
+        { matcher: ".*", hooks: [auditLoggerStart] }
+      ],
+      PostToolUse: [
+        { matcher: ".*", hooks: [auditLoggerEnd] }
+      ]
+    },
+    logging: {
+      transport: credentialScrubbingTransport   // log transport middleware; scrubs secrets from all output
+    },
+    agents: loadSubagents(teamConfig.name),           // from subagents/*.md
+    maxTurns: teamConfig.maxTurns || 50,
+  }
+});
+```
+
+### What the SDK Provides (No Custom Code Needed)
+
+The Claude Agent SDK replaces most of v2's infrastructure:
+
+| Capability | SDK Feature | Replaces |
+|---|---|---|
+| Agent execution | `query()` | Custom agent loop |
+| Tool use | Built-in tool handling | Tool dispatch framework |
+| Subagents | `agents` option | Custom subagent spawning |
+| File operations | Read/Write/Edit/Glob/Grep | Custom file tools |
+| Shell execution | Bash tool | Custom exec wrapper |
+| MCP integration | `mcpServers` option | Custom MCP client |
+| Session isolation | `cwd` + `env` options | Docker volume mounts |
+| Invariant hooks | `hooks` option | Custom middleware |
+| Project settings | `settingSources` | Custom config loading |
+
+### On-Demand Team Spawning
+
+Teams are spawned when work arrives and shut down on idle:
+
+1. `delegate_task` targets a team that has no active session
+2. Org MCP reads the team's `config.yaml`
+3. Org MCP spawns a new `query()` session with the resolved config
+4. Session processes the task queue
+5. After configurable idle timeout with no new tasks, session shuts down
+6. Next `delegate_task` spawns a fresh session
+
+Sessions are disposable. No attempt is made to resume or persist SDK sessions. Continuity comes from durable state (SQLite) and memory (filesystem).
+
+---
+
+## Workflow Durability and Recovery
+
+### What Is Durable (SQLite)
+
+| State | Persisted In | Purpose |
+|---|---|---|
+| Org tree (parent-child relationships) | SQLite | Rebuild hierarchy on restart |
+| Task queues (status, priority, correlation IDs) | SQLite | Resume pending work |
+| Team status (active/idle/shutdown) | SQLite | Know which teams to re-spawn |
+| Trigger dedup state (event IDs, TTLs) | SQLite | Prevent duplicate processing |
+| Escalation correlation IDs | SQLite | Track cross-team workflows |
+
+### What Is Disposable
+
+- SDK session IDs
+- In-flight conversation context (rebuilt from memory + rules at re-spawn)
+
+### Restart Recovery
 
 ```mermaid
 flowchart TD
-    TIMER["Timer fires<br/>(per-agent interval)"]
-    CHECK{"Agent idle?"}
-    SKIP["Skip check<br/>log proactive.skip"]
-    READ["Read agent's<br/>PROACTIVE.md"]
-    DISPATCH["Dispatch proactive_check<br/>task (with check ID)"]
-    EVAL["Agent evaluates checks"]
-    ACT{"Actionable?"}
-    FOLLOW["Create follow-up<br/>tasks via dispatch"]
-    DONE["No action needed"]
-
-    TIMER --> CHECK
-    CHECK -- "No (busy)" --> SKIP
-    CHECK -- "Yes" --> READ
-    READ --> DISPATCH
-    DISPATCH --> EVAL
-    EVAL --> ACT
-    ACT -- "Yes" --> FOLLOW
-    ACT -- "No" --> DONE
+    A[Container starts] --> B[Bootstrap loads config]
+    B --> C[Load org tree from SQLite]
+    C --> D{Pending tasks in queue?}
+    D -->|Yes| E[Re-spawn team sessions from config.yaml]
+    D -->|No| F[Start main agent only]
+    E --> G[Feed pending tasks to re-spawned sessions]
+    G --> H[Resume trigger engine]
+    F --> H
+    H --> I[System operational]
 ```
 
-Key rules:
+On restart:
+1. Load org tree from SQLite (who are the teams, what are the parent-child relationships)
+2. Re-spawn sessions from `config.yaml` for teams with pending tasks (sessions are never resumed -- always fresh)
+3. Re-queue pending tasks from SQLite state
+4. Memory files provide context continuity across the fresh sessions
+5. Resume the Trigger Engine
 
-- **Skip-if-busy.** If the agent is working when the timer fires, the check is skipped (not queued). Logged as `proactive.skip`.
-- **Idempotency.** Each proactive task carries a `proactive_check_id` (date + agent AID) to prevent duplicate dispatches.
-- **Interval bounds.** Minimum: 5 minutes. Default: 30 minutes. Set to `0` to disable.
-- **Distinct from heartbeat.** Heartbeats are 30-second health pings. Proactive checks are configurable-interval behavioral loops.
+### Crash During Task Execution
 
-### Memory
+If a session dies mid-task (container restart, OOM kill, unexpected exception, etc.), the system recovers automatically:
 
-Agent memory uses a two-tier model:
+1. **Session is lost.** The SDK `query()` session is disposable -- there is nothing to resume.
+2. **Org MCP detects the loss.** Either a periodic health check discovers the session is gone, or the next `delegate_task` / `get_status` call targeting that team fails.
+3. **Task marked as failed.** The Org MCP updates the task's status in SQLite to `failed` with reason `session_lost`.
+4. **Task re-queued.** The failed task is re-inserted into the team's priority queue with its original priority.
+5. **Fresh session spawned.** The Org MCP reads the team's `config.yaml` and creates a new `query()` session (same process as on-demand spawning).
+6. **Re-queued task dispatched.** The new session picks up the re-queued task from the priority queue.
+7. **Memory provides continuity.** The team's per-team memory files (`MEMORY.md`, `decisions.md`, `lessons.md`) give the fresh session context from before the crash.
 
-- **Workspace files** -- `MEMORY.md` in the agent's workspace directory, loaded into the system prompt at task start.
-- **SQLite index** -- structured memory entries indexed for search, stored in root's database.
+```
+Task executing in session
+        |
+    Session dies (OOM, restart, etc.)
+        |
+    Org MCP detects session_lost
+        |
+    Task status -> "failed" (reason: session_lost)
+        |
+    Task re-queued with original priority
+        |
+    Fresh session spawned from config.yaml
+        |
+    Task dispatched to new session
+        |
+    Memory files provide pre-crash context
+```
 
-When a task starts, the orchestrator reads `MEMORY.md` and prepends it to the agent's context. During execution, agents call `save_memory` to persist learned patterns, user preferences, or operational context. Memory persists across container restarts via bind-mounted workspaces.
+**No manual intervention is required.** The only observable effect is that the task takes longer (it restarts from the beginning, not from a mid-task checkpoint). If the same task fails repeatedly (configurable threshold, default: 3), it is marked as `permanently_failed` and escalated to the parent team.
 
-For memory format, injection flow, and lifecycle details, see [[Skill-Standards]].
+### Automated Backups
 
-For how agents use these autonomy mechanisms to extend and heal themselves, see [[Self-Evolution]]. For the complete taxonomy of what can be extended at runtime, see [[Extensibility]].
+Nightly SQLite backup. Backup encryption key stored separately from backup data.
 
 ---
 
-## Team Hierarchy
+## Logging
 
-### OrgChart
+Structured leveled logging with JSON output to stdout.
 
-The control plane maintains an in-memory org chart -- a tree structure mapping every agent and team in the system. It provides constant-time lookups for:
+### Log Levels
 
-- Agent-to-team membership
-- Team-to-parent relationships
-- Authorization scope checks (can agent X dispatch to agent Y?)
+`trace` | `debug` | `info` | `warn` | `error`
 
-The org chart is derived from configuration files and updated via `org_chart_update` WebSocket messages whenever agents or teams are created, modified, or deleted. For provisioning and lifecycle details, see [[Control-Plane]].
+Configurable globally and per-team.
 
-### Container Layout
+### What Is Logged
 
-All team agents run in their team's own container. The main assistant runs in the root container. There is no team lead role. A team may designate one member as coordinator -- this is a dispatch and escalation preference, not a separate role (see [[#Escalation Chain]]).
+- Team spawns and shutdowns
+- Task delegation and escalation (with correlation IDs)
+- Tool calls (with timing)
+- Hook execution (pass/block decisions)
+- Scope admission results (accept/reject)
+- Trigger fires and dedup decisions
+- Errors and exceptions
+
+### Credential Scrubbing
+
+The credential-scrubber is a **log transport middleware** (not an SDK hook). It sits between the logger and the output sink, so every log entry passes through it regardless of source. It:
+- Strips known secret values from all log output before it reaches any transport
+- Uses the `SecretString` class (returns `[REDACTED]` on `toString()`) as a first line of defense
+- Catches any secret values that bypass `SecretString` wrapping (defense in depth)
+
+### Transport
+
+Default: stdout (structured JSON) wrapped in `credentialScrubbingTransport`. Additional transports (file, Loggly, etc.) can be added via configuration; all pass through the scrubbing layer.
+
+---
+
+## Data Layout
 
 ```
-Root Container:
-  +-- Main Assistant       <-- only agent in root
-
-Team-A Container:
-  +-- Member-1
-  +-- Member-2
-
-Sub-Team-A1 Container:
-  +-- Member-3
-  +-- Member-4
+/data/
+├── shared/                              # Cross-team shared data (opt-in)
+├── main/
+│   ├── workspace/                       # Main agent working directory (cwd)
+│   └── org-rules/                       # Rules that cascade to ALL teams
+│       └── core-policies.md
+├── teams/
+│   ├── engineering/
+│   │   ├── config.yaml                  # Team manifest
+│   │   ├── workspace/                   # Team cwd
+│   │   ├── org-rules/                   # Cascades to engineering's children
+│   │   │   └── code-standards.md
+│   │   ├── team-rules/                  # Engineering only (no cascade)
+│   │   │   └── review-process.md
+│   │   ├── subagents/                   # WHO: agent definitions
+│   │   │   ├── devops.md
+│   │   │   └── reviewer.md
+│   │   ├── skills/                      # HOW: reusable procedures
+│   │   │   ├── deploy.md
+│   │   │   ├── code-review.md
+│   │   │   └── incident-response.md
+│   │   └── memory/                      # Persistent team memory
+│   │       ├── MEMORY.md
+│   │       ├── decisions.md
+│   │       └── lessons.md
+│   ├── operations/
+│   │   ├── config.yaml
+│   │   ├── workspace/
+│   │   ├── org-rules/
+│   │   ├── team-rules/
+│   │   ├── subagents/
+│   │   ├── skills/
+│   │   └── memory/
+│   └── frontend/
+│       ├── config.yaml
+│       ├── workspace/
+│       ├── org-rules/
+│       ├── team-rules/
+│       ├── subagents/
+│       ├── skills/
+│       └── memory/
+├── secrets/                             # Git-ignored, user-editable
+│   ├── global.env                       # Shared secrets (API keys, etc.)
+│   ├── operations.env                   # Operations team secrets
+│   └── engineering.env                  # Engineering team secrets
+├── config/
+│   └── providers.yaml                   # Centrally approved AI provider profiles
+└── rules/
+    ├── global/                          # Rules loaded by ALL agents
+    │   ├── ethics.md
+    │   ├── sdk-capabilities.md
+    │   └── escalation-policy.md
+    └── triggers.yaml                    # Trigger Engine configuration
 ```
 
-The main assistant dispatches tasks to team members via root's WebSocket hub. Members can dispatch subtasks within their team.
+### Directory Purposes
 
-### Team Creation Flow
+| Directory | Owner | Purpose |
+|---|---|---|
+| `/data/main/` | Main agent | Workspace and org-rules that cascade to all teams |
+| `/data/teams/{name}/` | Individual team | All team-specific config, rules, skills, memory |
+| `/data/teams/{name}/workspace/` | Team (cwd) | Working directory scoped by SDK; hooks enforce boundaries |
+| `/data/teams/{name}/org-rules/` | Team + descendants | Rules that cascade to this team's sub-teams |
+| `/data/teams/{name}/team-rules/` | Team only | Rules for this team; do not cascade |
+| `/data/teams/{name}/subagents/` | Team | Agent identity definitions (WHO) |
+| `/data/teams/{name}/skills/` | Team | Reusable procedure definitions (HOW) |
+| `/data/teams/{name}/memory/` | Team | Persistent memory files; parent has read-only access |
+| `/data/secrets/` | Admin | Secret env files, git-ignored, one per team + global |
+| `/data/config/` | Admin | Centrally managed provider profiles |
+| `/data/rules/global/` | Admin | Rules applied to every agent in the system |
+| `/data/shared/` | Any team (opt-in) | Explicitly shared cross-team data |
 
-Teams are created through a validated chain. The user requests through the main assistant, which provisions teams via root.
+---
+
+## Code Inventory
+
+Total codebase: ~2,000-3,000 lines of TypeScript. Everything else is rules (markdown), skills (markdown), config (YAML), and off-the-shelf MCP servers.
+
+| Component | ~Lines | Purpose |
+|---|---|---|
+| Channel adapters (Discord, CLI, Slack) | ~500 | Receive messages from humans, relay to main agent |
+| Organization MCP Server | ~500 | Org tree, messaging, escalation, scope admission, priority queue |
+| Secret resolver + scope validator | ~200 | Resolve secret refs from env files, validate scope keywords |
+| Trigger Engine | ~250 | Schedule/message/keyword/webhook handlers + dedup + rate limiting |
+| SDK hook functions | ~200 | Workspace boundary enforcement, audit logging, credential scrubbing |
+| Bootstrap / entry point | ~150 | Wire MCP servers, triggers, health checks, start main agent |
+| State persistence (SQLite) | ~150 | Org tree, task queues, trigger dedup, backup routines |
+| Shared utilities (types, errors, logging) | ~300 | SecretString, error handling, structured logging, TypeScript interfaces |
+
+### Hook Functions
+
+```
+src/hooks/
+├── workspace-boundary.ts    # PreToolUse: block file access outside team's cwd
+├── audit-logger.ts          # PreToolUse: log task start; PostToolUse: log completion + timing
+├── credential-scrubber.ts   # Log transport middleware: strip secret values from all output
+└── index.ts                 # Exports all hooks and transports by name
+```
+
+Hooks are TypeScript code in the codebase, referenced by name in config. They cascade like rules: global hooks apply to all teams, parent hooks cascade to children.
+
+---
+
+## Escalation Scenarios
+
+### Scenario 1: Cross-Branch Resource Access
+
+Team B1 needs a log from Loggly, which only the Operations team (under Team A) has access to.
 
 ```mermaid
-flowchart TD
-    REQ["User requests team<br/>or assistant decides to create"]
-    VALIDATE["Main assistant validates:<br/>purpose, slug, composition"]
-    SCAFFOLD["Root scaffolds workspace<br/>under parent teams/ dir"]
-    YAML["Root writes team.yaml"]
-    DOCKER["Root creates + starts<br/>Docker container<br/>(mounts workspace)"]
-    WS["New container connects<br/>via WebSocket"]
-    INIT["Root sends container_init<br/>(agents, secrets, providers)"]
-    SDK["Container starts<br/>agent SDK instances"]
-    READY["Container reports ready"]
-    ORG["Root updates org chart"]
-    DONE["Team operational"]
+sequenceDiagram
+    participant B1 as Team B1
+    participant B as Team B (parent)
+    participant Main as Main Agent
+    participant A as Team A
+    participant Ops as Operations
 
-    REQ --> VALIDATE
-    VALIDATE --> SCAFFOLD
-    SCAFFOLD --> YAML
-    YAML --> DOCKER
-    DOCKER --> WS
-    WS --> INIT
-    INIT --> SDK
-    SDK --> READY
-    READY --> ORG
-    ORG --> DONE
+    B1->>B: escalate("Need Loggly log for incident #42")
+    Note over B: No access to Operations (different branch)
+    B->>Main: escalate("Team B1 needs Loggly log, outside our branch")
+    Note over Main: Operations is under Team A
+    Main->>A: delegate_task("Get Loggly log for incident #42")
+    A->>Ops: delegate_task("Fetch log for incident #42")
+    Note over Ops: Has loggly-mcp, fetches log
+    Ops-->>A: Log data
+    A-->>Main: Log data
+    Main-->>B: Log data for Team B1
+    B-->>B1: Log data
 ```
 
-The main assistant creates teams. All creation requests route through root's container manager, which validates depth limits (CON-01), team count (CON-02), and slug uniqueness.
+Cross-branch communication always traverses through the nearest common ancestor. No shortcuts -- unless rules define explicit shortcuts for common patterns.
+
+### Scenario 2: Scope Rejection and Re-routing
+
+A task is delegated to the wrong team.
+
+```mermaid
+sequenceDiagram
+    participant Main as Main Agent
+    participant OrgMCP as Org MCP Server
+    participant Eng as Engineering
+
+    Main->>OrgMCP: delegate_task("operations", "Refactor the auth module")
+    Note over OrgMCP: Scope check: "refactor" matches operations rejects list
+    OrgMCP-->>Main: REJECTED: "development" tasks outside operations scope
+    Note over Main: Task never reached Operations. Re-route to Engineering.
+    Main->>OrgMCP: delegate_task("engineering", "Refactor the auth module")
+    Note over OrgMCP: Scope check passes (engineering accepts: "development")
+    OrgMCP->>Eng: Dispatch task
+    Eng->>Eng: Execute refactoring task
+    Eng-->>Main: "Auth module refactored"
+```
+
+Scope rejection happens inside the Org MCP's `delegate_task` handler (code-enforced), **before** the task is dispatched to the target team. The target team never sees the rejected task. The parent receives the rejection error and must re-route.
+
+### Scenario 3: On-Demand Team Spawning
+
+Work arrives for a team that does not yet have an active session.
+
+```mermaid
+sequenceDiagram
+    participant Main as Main Agent
+    participant OrgMCP as Org MCP Server
+    participant SQLite as SQLite
+    participant QA as QA Team (new session)
+
+    Main->>OrgMCP: delegate_task("qa", "Run integration tests")
+    Note over OrgMCP: No active session for "qa"
+    OrgMCP->>OrgMCP: Read /data/teams/qa/config.yaml
+    OrgMCP->>OrgMCP: Resolve secrets, provider profile, rules
+    OrgMCP->>QA: spawn query() session
+    OrgMCP->>SQLite: Record team status: active
+    OrgMCP->>QA: Deliver task: "Run integration tests"
+    QA->>QA: Execute (loads memory, runs tests)
+    QA-->>Main: "Integration tests passed"
+    Note over QA: Idle timeout expires
+    OrgMCP->>SQLite: Record team status: idle
+    OrgMCP->>QA: Shutdown session
+```
+
+### Scenario 4: Priority Queue Ordering
+
+Multiple tasks arrive for the same team. Higher-priority tasks are processed first among pending tasks, but the currently executing task is never preempted.
+
+```
+Queue state for Engineering:
+
+  [EXECUTING] Normal: "Add pagination to user list"     <-- not interrupted
+  [PENDING]   Critical: "Fix production auth bug"        <-- next (highest priority)
+  [PENDING]   High: "Review PR #42"                      <-- after critical
+  [PENDING]   Normal: "Update README"                    <-- FIFO among normals
+  [PENDING]   Normal: "Add logging to API routes"        <-- FIFO among normals
+  [PENDING]   Low: "Clean up dead code"                  <-- last
+```
+
+### Scenario 5: Dynamic Team Creation
+
+A new team is created on demand for a time-bound initiative, then shut down when no longer needed.
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Main as Main Agent
+    participant OrgMCP as Org MCP Server
+    participant MQ4 as marketing-q4 (new team)
+
+    User->>Main: "We need a dedicated team for the Q4 marketing campaign"
+    Main->>OrgMCP: spawn_team("marketing-q4", config)
+    Note over OrgMCP: config = { description: "Q4 marketing campaign team",<br/>scope: { accepts: ["marketing", "campaign", "content"] },<br/>allowed_tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],<br/>provider_profile: "default-sonnet" }
+    OrgMCP->>OrgMCP: Create /data/teams/marketing-q4/config.yaml
+    OrgMCP->>OrgMCP: Generate initial rules from parent org-rules
+    OrgMCP->>MQ4: Spawn query() session
+    OrgMCP-->>Main: Team "marketing-q4" created
+
+    Main->>OrgMCP: delegate_task("marketing-q4", "Draft Q4 campaign brief")
+    OrgMCP->>MQ4: Dispatch task
+    MQ4->>MQ4: Execute campaign work
+    MQ4-->>Main: "Q4 campaign brief complete"
+
+    Note over Main: Campaign ends
+    User->>Main: "Q4 campaign is over, shut down the marketing team"
+    Main->>OrgMCP: shutdown_team("marketing-q4")
+    OrgMCP->>OrgMCP: Persist pending tasks, archive memory
+    OrgMCP-->>Main: Team "marketing-q4" shut down
+```
+
+Key points:
+
+- `spawn_team` creates the config.yaml, resolves secrets and provider profile, and spawns the session in one call.
+- The new team inherits its parent's org-rules automatically (rule cascade applies).
+- The new team's `scope.accepts` controls what tasks it will admit.
+- When the initiative ends, `shutdown_team` persists any pending work and archives the team's memory for future reference.
+- The team's config.yaml and memory remain on disk after shutdown. The team can be re-spawned later if needed.
 
 ---
 
-## Common Folder
+## Design Decisions Summary
 
-Every container ships with `/app/common/` baked into the Docker image. This folder provides baseline capabilities available to all agents regardless of team.
-
-```
-/app/common/
-  +-- skills/          # Shared skill definitions (escalation, memory, health, etc.)
-  +-- scripts/         # Utility helpers (send-email.py, http-client.ts, parse-rss.py)
-  +-- templates/       # Standard formats (CLAUDE.md, agent definition, integration config)
-```
-
-Key properties:
-
-- **Read-only.** Part of the Docker image. Agents read from it but cannot modify it.
-- **One copy per container.** Not duplicated per agent or per workspace.
-- **Team overrides.** A team skill with the same filename as a common skill takes precedence (full file shadow, not merge).
-- **Scripts are I/O helpers.** Small utilities for common operations (HTTP, email, RSS) so integration configs do not reinvent these.
-
-See [[Vision]] for how the common folder fits the three-layer architecture and [[Control-Plane]] for mount details.
-
----
-
-## Loop Prevention and Rate Limiting
-
-The control plane monitors agent behavior to detect and break runaway loops. This uses cheap, constant-time in-memory counters -- no LLM involvement for detection.
-
-### Per-Agent Sliding Window Rate Limiter
-
-Each agent has independent rate counters with configurable limits:
-
-| Limit | Default | Scope |
+| Decision | Choice | Rationale |
 |---|---|---|
-| `max_team_creates_per_minute` | 5 | `create_team` calls per agent per minute |
-| `max_task_dispatches_per_minute` | 30 | `create_task` / `dispatch_subtask` calls per agent per minute |
-| `max_escalation_hops` | 10 | Hops per correlation ID before cycle is broken |
-
-When a limit is exceeded, the action is rejected with a `RATE_LIMITED` error. The agent can retry after the window slides.
-
-### Loop Detection
-
-| Loop Type | Detection | Response |
-|---|---|---|
-| Retry loop | `max_retries` per task exceeded | Task fails terminal, escalated to main assistant |
-| Team spawn loop | `create_team` rate exceeded | Rejected with `RATE_LIMITED` |
-| Task flood | `create_task` / `dispatch_subtask` rate exceeded | Rejected with `RATE_LIMITED` |
-| Circular escalation | Same correlation ID exceeds max hops | Cycle broken, escalated directly to user |
-| Stuck agent | Heartbeat shows same task beyond timeout | SDK instance killed (SIGTERM then SIGKILL) |
-
-### Anomaly Response Flow
-
-When the orchestrator detects an anomaly, it pauses the offending agent or team, then notifies the main assistant via the normal dispatch mechanism. The main assistant decides whether to restart the agent, kill the team, or escalate to the user. The orchestrator does cheap monitoring; the main assistant does expensive reasoning only when needed.
-
----
-
-## Event System
-
-The control plane runs an in-memory pub/sub EventBus for internal system events. The EventBus decouples producers from consumers and enables the web portal to receive real-time updates.
-
-Events are used for:
-
-- **Heartbeat** -- 30-second agent status reports from all containers
-- **Task state changes** -- transitions in the task state machine (pending, active, completed, etc.)
-- **Container lifecycle** -- container created, ready, stopped, health check failed
-- **Trigger firing** -- cron tick, webhook received, channel event matched, task completion detected
-- **Org chart updates** -- agent or team created, modified, deleted
-
-Events originate in any container but are relayed to root via WebSocket. Root's EventBus broadcasts to local subscribers (trigger scheduler, logging, web portal relay). The web portal receives events through a secondary WebSocket connection from the REST API server.
-
----
-
-## Source Code Layout
-
-```
-src/
-├── index.ts                    # Entry point (checks OPENHIVE_IS_ROOT)
-├── control-plane/              # Root orchestration
-│   ├── orchestrator.ts         # Unified orchestrator (runs in all containers)
-│   ├── router.ts               # Two-tier routing (known routes + LLM fallback)
-│   └── event-bus.ts            # In-memory pub/sub
-├── containers/                 # Docker management (root-only)
-│   ├── runtime.ts              # Container create/start/stop
-│   ├── manager.ts              # Lifecycle coordination
-│   └── health.ts               # Health checks, stuck agent detection
-├── mcp/                        # MCP tool implementations
-│   ├── tools/                  # ~22 tool handlers
-│   ├── bridge.ts               # WebSocket <-> MCP bridge (call_id correlation)
-│   └── registry.ts             # Tool registration and discovery
-├── websocket/                  # WS server + hub
-│   ├── server.ts               # WS hub server (root-only)
-│   ├── hub.ts                  # Connection registry, message routing
-│   └── connection.ts           # WS client (non-root containers)
-├── storage/                    # SQLite + file storage (root-only)
-│   ├── database.ts             # Drizzle ORM setup, WAL mode
-│   ├── stores/                 # Per-entity stores (tasks, messages, logs, sessions)
-│   └── migrations/             # Schema migrations
-├── channels/                   # External messaging adapters (root-only)
-│   ├── adapter.ts              # Channel adapter interface
-│   ├── discord.ts              # Discord adapter
-│   └── slack.ts                # Slack adapter
-├── security/                   # Credentials, auth
-│   └── key-manager.ts          # AES-256-GCM encryption, scope enforcement
-└── types/                      # Shared TypeScript types
-    └── index.ts                # Domain types, enums, interfaces
-```
-
-The same codebase ships in every container. The `OPENHIVE_IS_ROOT` environment variable controls which services start: root containers activate channels, database, REST API, WebSocket hub server, and Docker socket access. Non-root containers run only the orchestrator, agent executors, and WebSocket client.
-
----
-
-## Cross-References
-
-| Topic | Page |
-|---|---|
-| Design philosophy and three-layer rationale | [[Vision]] |
-| Agent-as-Feature model | [[Agent-as-Feature]] |
-| Control plane internals, workspace layout, provisioning | [[Control-Plane]] |
-| Design invariants and structural rules | [[Design-Rules]] |
-| Architecture decision log | [[Architecture-Decisions]] |
-| Skill format, memory conventions, PROACTIVE.md | [[Skill-Standards]] |
-| Full MCP tool catalog and schemas | [[MCP-Tools]] |
-| Trigger and team YAML formats | [[Configuration-Schemas]] |
-| Task status enum, database tables | [[Database-Schema]] |
-| WebSocket message types, wire format | [[WebSocket-Protocol]] |
-| Self-developing integration pattern | [[Self-Developing-Integrations]] |
-| Runtime extension surfaces and taxonomy | [[Extensibility]] |
-| Self-evolution stages and patterns | [[Self-Evolution]] |
+| Container strategy | Single container | SDK provides per-session isolation (cwd, env, hooks, scoped MCP). No Docker-per-team overhead. |
+| Hierarchy mechanism | Organization MCP Server | Custom MCP as control plane manages hierarchy, admission, audit. Unlimited depth. |
+| Team config format | config.yaml per team | Declarative manifest: scope, tools, MCP servers, provider profile. Secret references only. |
+| Tool restrictions | Deny-by-default allowlists | Teams get explicit tool allowlists. Unlisted tools are blocked. |
+| Invariant enforcement | SDK hooks + tool handler validation + audit | Defense in depth. No single layer trusted alone. |
+| Behavior definition | Markdown rules with cascade | systemPrompt + CLAUDE.md + Document MCP for on-demand loading. |
+| Agent hierarchy | Uniform recursive design | Every node is the same: a `query()` session with Org MCP tools. Main differs only in channel MCP. |
+| Isolation model | Cooperative within trust boundary | SDK cwd/env/hooks provide cooperative isolation. Not OS-level. Explicit trust model. |
+| Secret management | Separate from manifest | config.yaml has reference names. Values in `/data/secrets/{team}.env`. SecretString class for runtime. |
+| Provider governance | Central approved profiles | Teams select from `/data/config/providers.yaml`. Cannot specify raw URLs or keys. |
+| Workflow durability | SQLite for state, filesystem for memory | Task queues, org tree, dedup state in SQLite. Memory on disk. SDK sessions are disposable. |
+| Scheduling | Trigger Engine (not bare cron) | Formal system with schedule/message/keyword/webhook types, dedup, rate limiting. |
+| Code budget | ~2,000-3,000 lines TypeScript | Includes error handling, types, logging. Everything else is rules, config, and off-the-shelf MCP. |
+| SDK abstraction | Committed to Claude Agent SDK | No abstraction layer for v3. Abstract later if provider switching is needed. |
