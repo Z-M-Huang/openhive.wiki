@@ -1,6 +1,6 @@
 # OpenHive v3 Architecture
 
-OpenHive v3 is a rules-first agentic system. Behavior lives in markdown rules; infrastructure is minimal TypeScript (~2,000-3,000 lines) built on the Claude Agent SDK. A custom Organization MCP Server acts as the control plane, managing a uniform recursive hierarchy of agent teams running as `query()` sessions inside a single Docker container.
+OpenHive v3 is a rules-first agentic system. Behavior lives in markdown rules; infrastructure is minimal TypeScript built on the Claude Agent SDK. A custom Organization MCP Server acts as the control plane, managing a uniform recursive hierarchy of agent teams running as `query()` sessions inside a single Docker container.
 
 **Core principle:** If behavior can be expressed as a rule, it is a rule -- not code.
 
@@ -30,7 +30,7 @@ graph TB
     subgraph container["Single Docker Container"]
         direction TB
 
-        subgraph process["Main Process (~2,000-3,000 lines TypeScript)"]
+        subgraph process["Main Process (TypeScript)"]
             bootstrap["Bootstrap"]
             channels["Channel Adapters<br/>Discord / CLI / Slack"]
             orgmcp["Organization MCP Server<br/>(Control Plane)"]
@@ -194,7 +194,7 @@ Depth is unlimited. A one-layer deployment (main + workers) and a five-layer dep
 
 ## Code Inventory
 
-Total codebase: ~2,000-3,000 lines of TypeScript. Everything else is rules (markdown), skills (markdown), config (YAML), and off-the-shelf MCP servers.
+Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **soft target**, not a hard constraint — the codebase will grow as features are added. Everything else is rules (markdown), skills (markdown), config (YAML), and off-the-shelf MCP servers.
 
 | Component | ~Lines | Purpose |
 |---|---|---|
@@ -237,5 +237,5 @@ Hooks are TypeScript code in the codebase, referenced by name in config. They ca
 | Provider governance | Central approved profiles | Teams select from `/data/config/providers.yaml`. Cannot specify raw URLs or keys. |
 | Workflow durability | SQLite for state, filesystem for memory | Task queues, org tree, dedup state in SQLite. Memory on disk. SDK sessions are disposable. |
 | Scheduling | Trigger Engine (not bare cron) | Formal system with schedule/message/keyword/webhook types, dedup, rate limiting. |
-| Code budget | ~2,000-3,000 lines TypeScript | Includes error handling, types, logging. Everything else is rules, config, and off-the-shelf MCP. |
+| Code budget | ~2,000-3,000 lines TypeScript (soft target) | Initial estimate. Will grow as features are added. Everything else is rules, config, and off-the-shelf MCP. |
 | SDK abstraction | Committed to Claude Agent SDK | No abstraction layer for v3. Abstract later if provider switching is needed. |
