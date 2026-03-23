@@ -18,7 +18,7 @@ Skills are modular, reusable procedures. They define HOW to perform specific tas
 ## Skill File Layout
 
 ```
-/data/teams/engineering/skills/
+.run/teams/engineering/skills/
 ├── deploy.md               # Step-by-step deployment procedure
 ├── code-review.md          # How to review a pull request
 └── incident-response.md    # How to respond to a production incident
@@ -30,6 +30,28 @@ Skills are modular, reusable procedures. They define HOW to perform specific tas
 - **Subagents** reference skills in their definition. The skill content is loaded into the subagent's context.
 
 This means a single `deploy.md` skill can be used by both the orchestrator (for simple deploys) and the `devops` subagent (for complex deploys requiring focused attention).
+
+## Skill Definition Format
+
+Each skill `.md` file follows this structure:
+
+```markdown
+# Skill: {name}
+## Purpose
+{When to use this skill}
+## Steps
+1. {Step 1 — specific, actionable}
+2. {Step 2}
+3. {Step 3}
+## Inputs
+- {What the skill needs to start}
+## Outputs
+- {What the skill produces}
+## Error Handling
+- If {condition}: {what to do}
+```
+
+Skill content is loaded into the team's `systemPrompt` at session creation (via `skill-loader.ts`). The loader reads all `*.md` files from `.run/teams/{name}/skills/` and appends them after the rule cascade.
 
 ## Example Skill: Deploy
 

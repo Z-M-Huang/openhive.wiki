@@ -151,7 +151,7 @@ sequenceDiagram
     User->>Main: "We need a dedicated team for the Q4 marketing campaign"
     Main->>OrgMCP: spawn_team("marketing-q4", config)
     Note over OrgMCP: config = { description: "Q4 marketing campaign team",<br/>scope: { accepts: ["marketing", "campaign", "content"] },<br/>allowed_tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],<br/>provider_profile: "default-sonnet" }
-    OrgMCP->>OrgMCP: Create /data/teams/marketing-q4/config.yaml
+    OrgMCP->>OrgMCP: Create .run/teams/marketing-q4/config.yaml
     OrgMCP->>OrgMCP: Generate initial rules from parent org-rules
     OrgMCP->>MQ4: Spawn query() session
     OrgMCP-->>Main: Team "marketing-q4" created

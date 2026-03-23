@@ -9,13 +9,28 @@ This is an explicit design choice: the trust boundary is the container. Within i
 | Concern | Mechanism | Enforcement Point |
 |---|---|---|
 | File system boundaries | `cwd` per session | SDK `cwd` option + PreToolUse hook blocks path traversal |
-| Secret scoping | Secret refs resolved per team | Org MCP resolves from `/data/secrets/{team}.env` at spawn |
+| Secret scoping | Secret refs resolved per team | Org MCP resolves inline API keys from provider-resolver at spawn; values wrapped in SecretString[] |
 | Tool access | Deny-by-default via `canUseTool` callback | SDK `canUseTool` checks each tool call against config.yaml `allowed_tools`; unlisted tools denied |
 | MCP server access | Scoped MCP servers per team | Only servers listed in team's config.yaml are attached |
 | Communication boundaries | Org tree validation | Org MCP enforces parent/child only for all messaging tools |
 | Behavioral constraints | Rules (systemPrompt per team) | Rule cascade loaded at spawn |
-| Shared data | Explicit `/data/shared/` directory | Teams must explicitly place files there; not in any team's cwd |
+| Shared data | Explicit `.run/shared/` directory | Teams must explicitly place files there; not in any team's cwd |
 | Credential protection | SecretString class + log transport scrubber | Defense in depth: class wrapping + transport-layer scrubbing + audit |
+
+## Workspace Paths
+
+Team workspaces are located at `.run/teams/{name}/` within the container. The `cwd` option passed to each SDK session is set to this path. Path traversal outside this root is blocked by PreToolUse hooks.
+
+## Governance Hook Classifications
+
+The PreToolUse hook evaluates each file-system or tool operation against the following classification:
+
+| Rule Source | Hook Action | Rationale |
+|---|---|---|
+| system-rules (baked into image) | block violation | Immutable invariants; cannot be overridden by any config |
+| admin-org-rules (`/data/rules/`) | block violation | Admin-managed policies; teams cannot override |
+| own-team workspace (`.run/teams/{name}/`) | allow | Team operates within its own workspace |
+| other-team workspace (`.run/teams/{other}/`) | block | Cross-team file access is never permitted |
 
 ## Defense in Depth
 

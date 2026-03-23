@@ -1,6 +1,6 @@
 # Workflow Durability and Recovery
 
-## What Is Durable (SQLite)
+## What Is Durable (SQLite at `.run/openhive.db`)
 
 | State | Persisted In | Purpose |
 |---|---|---|
@@ -32,7 +32,7 @@ flowchart TD
 
 On restart:
 1. Load org tree from SQLite (who are the teams, what are the parent-child relationships)
-2. Re-spawn sessions from `config.yaml` for teams with pending tasks (sessions are never resumed -- always fresh)
+2. Re-spawn sessions from `.run/teams/{name}/config.yaml` for teams with pending tasks (sessions are never resumed -- always fresh)
 3. Re-queue pending tasks from SQLite state
 4. Memory files provide context continuity across the fresh sessions
 5. Resume the Trigger Engine
@@ -45,7 +45,7 @@ If a session dies mid-task (container restart, OOM kill, unexpected exception, e
 2. **Org MCP detects the loss.** Either a periodic health check discovers the session is gone, or the next `delegate_task` / `get_status` call targeting that team fails.
 3. **Task marked as failed.** The Org MCP updates the task's status in SQLite to `failed` with reason `session_lost`.
 4. **Task re-queued.** The failed task is re-inserted into the team's priority queue with its original priority.
-5. **Fresh session spawned.** The Org MCP reads the team's `config.yaml` and creates a new `query()` session (same process as on-demand spawning).
+5. **Fresh session spawned.** The Org MCP reads the team's `.run/teams/{name}/config.yaml` and creates a new `query()` session (same process as on-demand spawning).
 6. **Re-queued task dispatched.** The new session picks up the re-queued task from the priority queue.
 7. **Memory provides continuity.** The team's per-team memory files (`MEMORY.md`, `decisions.md`, `lessons.md`) give the fresh session context from before the crash.
 
@@ -60,7 +60,7 @@ Task executing in session
         |
     Task re-queued with original priority
         |
-    Fresh session spawned from config.yaml
+    Fresh session spawned from .run/teams/{name}/config.yaml
         |
     Task dispatched to new session
         |
@@ -71,7 +71,7 @@ Task executing in session
 
 ## Automated Backups
 
-Nightly SQLite backup. Backup encryption key stored separately from backup data.
+Nightly SQLite backup. Database file: `.run/openhive.db`. Backups written to `.run/backups/`. Backup encryption key stored separately from backup data.
 
 ---
 

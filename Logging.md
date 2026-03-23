@@ -50,11 +50,11 @@ teams:
 
 ## Credential Scrubbing (Hard Requirement)
 
-All log output is scrubbed before reaching ANY transport:
+All log output is scrubbed before reaching ANY transport. Secret values are inline API keys resolved by the provider-resolver at spawn time; they are never read from `.env` files.
 
-1. **`SecretString` class** -- wraps all secret values; `toString()` returns `[REDACTED]`. First line of defense.
-2. **SDK `stderr` callback** -- intercepts SDK process output, scrubs known secret patterns before forwarding to Pino.
-3. **Pino scrubbing transport** -- final layer: regex-based scrubbing of any remaining secret patterns in serialized log output before writing to stdout or SQLite.
+1. **`SecretString` class** -- wraps all secret values (including inline API keys from provider-resolver); `toString()` returns `[REDACTED]`. The `SecretString[]` array of active credentials is registered at spawn time as the scrub list. First line of defense.
+2. **SDK `stderr` callback** -- intercepts SDK process output, scrubs all registered `SecretString` values before forwarding to Pino.
+3. **Pino scrubbing transport** -- final layer: regex-based scrubbing of any remaining registered secret patterns in serialized log output before writing to stdout or SQLite.
 4. **PostToolUse hooks** -- can scrub tool results before they enter the conversation context.
 
 No secret value ever appears in any log transport.

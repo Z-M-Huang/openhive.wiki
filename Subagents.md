@@ -9,10 +9,28 @@ Subagents are defined in `subagents/*.md` files. Each file defines a single agen
 ## File Layout
 
 ```
-/data/teams/engineering/subagents/
+.run/teams/engineering/subagents/
 ├── devops.md       # DevOps agent: uses deploy + incident-response skills
 └── reviewer.md     # Code reviewer agent: uses code-review skill
 ```
+
+## Subagent Definition Format
+
+Each subagent `.md` file follows this structure:
+
+```markdown
+# Agent: {name}
+## Role
+{What this agent specializes in}
+## Skills
+- {skill-name-1} — used for {purpose}
+- {skill-name-2} — used for {purpose}
+## Boundaries
+- Only handles: {scope keywords}
+- Escalates when: {conditions}
+```
+
+Subagent definitions are loaded by `skill-loader.ts` from `.run/teams/{name}/subagents/` and returned in the `agents` field of `QueryOptions`. The SDK uses these to allow the orchestrator to delegate to named subagents within the same `query()` session.
 
 ## What a Subagent Definition Contains
 

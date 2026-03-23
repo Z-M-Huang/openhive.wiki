@@ -14,12 +14,13 @@ Not all rules are equal. Different rule types have different modification polici
 
 | Rule Type | Who Can Modify | Approval Required |
 |---|---|---|
-| `/data/rules/global/*.md` | Admin only | Admin approval (out-of-band) |
-| `/data/main/org-rules/*.md` | Main agent (with approval) | Governance hook validates |
-| `/data/teams/{name}/org-rules/*.md` | Team orchestrator (with approval) | Governance hook validates; affects all descendants |
-| `/data/teams/{name}/team-rules/*.md` | Team orchestrator (with approval) | Governance hook validates; team-scoped impact |
-| `/data/teams/{name}/skills/*.md` | Team orchestrator (with approval) | Governance hook validates |
-| `/data/teams/{name}/subagents/*.md` | Team orchestrator (with approval) | Governance hook validates |
+| `/app/system-rules/*.md` | Nobody (baked into Docker image) | Rebuild image required |
+| `/data/rules/*.md` | Admin only (volume mount) | Admin approval (out-of-band) |
+| `.run/teams/main/org-rules/*.md` | Main agent (with approval) | Governance hook validates |
+| `.run/teams/{name}/org-rules/*.md` | Team orchestrator (with approval) | Governance hook validates; affects all descendants |
+| `.run/teams/{name}/team-rules/*.md` | Team orchestrator (with approval) | Governance hook validates; team-scoped impact |
+| `.run/teams/{name}/skills/*.md` | Team orchestrator (with approval) | Governance hook validates |
+| `.run/teams/{name}/subagents/*.md` | Team orchestrator (with approval) | Governance hook validates |
 
 ### Governance Hooks
 
@@ -93,7 +94,7 @@ Because skills are separate from agent identity, a skill revision benefits all a
 ### Constraints on Self-Evolution
 
 - Agents cannot bypass governance hooks. The hooks are code-enforced (TypeScript), not rule-enforced.
-- Global rules cannot be modified by agents. Only admins can change global rules.
+- System rules cannot be modified by anyone at runtime (baked into the Docker image). Admin org rules (`/data/rules/`) can only be changed by admins via the volume mount.
 - Self-evolution changes are always logged. The audit trail shows who changed what, when, and why.
 - If an agent's proposed change is rejected by the governance hook, the agent receives an error explaining why. It can escalate to its parent if it believes the change is necessary.
 
@@ -103,7 +104,7 @@ Because skills are separate from agent identity, a skill revision benefits all a
 
 The following is an example of the `sdk-capabilities.md` global rule. Its purpose is to document what the Claude Agent SDK provides out of the box, so agents do not reinvent built-in features or request capabilities they already have.
 
-This rule lives at `/data/rules/global/sdk-capabilities.md` and is loaded into every agent's `systemPrompt`.
+This rule lives at `/app/system-rules/sdk-capabilities.md` (baked into image) and is loaded into every agent's `systemPrompt`.
 
 ```markdown
 # SDK Capabilities Reference
@@ -153,7 +154,7 @@ be blocked by enforcement hooks.
 Key directories:
 - Your workspace: where you do your work (cwd)
 - Your memory: persistent notes that survive session restarts
-- Shared directory: /data/shared/ for cross-team file exchange
+- Shared directory: .run/shared/ for cross-team file exchange
 
 ## Session Lifecycle
 

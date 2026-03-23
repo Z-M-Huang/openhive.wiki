@@ -54,31 +54,39 @@ Rules are loaded into agent sessions as part of the `systemPrompt`. They are the
 
 ## Rule Types
 
-### Global Rules
+### System Rules (Baked In)
 
-**Location:** `/data/rules/global/*.md`
+**Location:** baked into the container image
 
-Apply to every agent in the system. All `.md` files in the directory are loaded. These define organization-wide policies that no team can override.
+Apply to every agent in the system unconditionally. These rules are compiled into the image at build time and cannot be changed without a new image build. They define absolute invariants: workspace boundaries, secret handling, communication path enforcement, and hard behavioral constraints.
 
-Global rules are admin-managed. Agents cannot modify them without admin approval.
+Agents cannot read, modify, or override system rules. They are invisible to agents — enforced entirely in code.
+
+### Admin Org Rules
+
+**Location:** `/data/rules/*.md`
+
+Apply to every agent in the system. All `.md` files in the directory are loaded. These define organization-wide policies that no team can override at runtime.
+
+Admin org-rules are written by human administrators and stored in the config volume (`/data/`). Agents cannot modify them without admin approval.
 
 ```
-/data/rules/global/
+/data/rules/
 ├── ethics.md               # Behavioral constraints for all agents
 ├── sdk-capabilities.md     # What the SDK provides out of the box
 └── escalation-policy.md    # When and how to escalate
 ```
 
-### Org Rules
+### Ancestor Org Rules
 
-**Location:** `/data/teams/{name}/org-rules/*.md` (or `/data/main/org-rules/*.md` for the main agent)
+**Location:** `.run/teams/{name}/org-rules/*.md`
 
 Cascade to the current team AND all sub-teams at any depth. All `.md` files in the directory are loaded. A team's org-rules are inherited by every descendant in its subtree.
 
-Use org-rules for policies that a parent team wants to impose on its entire branch of the hierarchy.
+Teams are runtime entities stored in the runtime workspace volume (`.run/`). Use ancestor org-rules for policies that a parent team wants to impose on its entire branch of the hierarchy.
 
 ```
-/data/teams/engineering/org-rules/
+.run/teams/engineering/org-rules/
 ├── code-standards.md       # All engineering sub-teams follow these standards
 └── testing-policy.md       # All engineering sub-teams must test before delivering
 ```
@@ -87,14 +95,14 @@ If the `frontend` team is a child of `engineering`, it inherits `code-standards.
 
 ### Team Rules
 
-**Location:** `/data/teams/{name}/team-rules/*.md`
+**Location:** `.run/teams/{name}/team-rules/*.md`
 
 Apply only to the current team. All `.md` files in the directory are loaded. These do not cascade to children.
 
 Use team-rules for behavior specific to one team that should not affect its sub-teams.
 
 ```
-/data/teams/frontend/team-rules/
+.run/teams/frontend/team-rules/
 ├── component-patterns.md   # React component conventions (frontend only)
 └── accessibility.md        # Accessibility requirements (frontend only)
 ```
@@ -108,11 +116,11 @@ The Org MCP Server builds the `systemPrompt` at team spawn time by walking the h
 ### Loading Order
 
 ```
-1. /data/rules/global/*.md              Global rules (everyone)
-2. /data/main/org-rules/*.md            Main agent org-rules (cascade to all)
-3. /data/teams/{ancestor}/org-rules/*.md   Each ancestor's org-rules, root to parent
-4. /data/teams/{team}/org-rules/*.md    Team's own org-rules
-5. /data/teams/{team}/team-rules/*.md   Team's own team-rules (no cascade)
+1. [baked in]                                     System rules (everyone, enforced in code)
+2. /data/rules/*.md                               Admin org-rules (everyone, config volume)
+3. .run/teams/{ancestor}/org-rules/*.md           Each ancestor's org-rules, root to parent
+4. .run/teams/{team}/org-rules/*.md               Team's own org-rules (cascades to descendants)
+5. .run/teams/{team}/team-rules/*.md              Team's own team-rules (no cascade)
 ```
 
 ### Example: Frontend Team
@@ -122,15 +130,15 @@ The `frontend` team is a child of `engineering`, which is a child of `main`.
 ```
 Loaded into frontend's systemPrompt (in order):
 
-/data/rules/global/ethics.md               # Global
-/data/rules/global/sdk-capabilities.md     # Global
-/data/rules/global/escalation-policy.md    # Global
-/data/main/org-rules/core-policies.md      # Main org-rules (cascades to all)
-/data/teams/engineering/org-rules/code-standards.md   # Engineering org-rules (cascades to children)
-/data/teams/engineering/org-rules/testing-policy.md   # Engineering org-rules (cascades to children)
-/data/teams/frontend/org-rules/ui-standards.md        # Frontend org-rules (would cascade to frontend's children)
-/data/teams/frontend/team-rules/component-patterns.md # Frontend team-rules (frontend only)
-/data/teams/frontend/team-rules/accessibility.md      # Frontend team-rules (frontend only)
+[baked in]                                              # System rules (code-enforced invariants)
+/data/rules/ethics.md                                   # Admin org-rules (config volume)
+/data/rules/sdk-capabilities.md                         # Admin org-rules (config volume)
+/data/rules/escalation-policy.md                        # Admin org-rules (config volume)
+.run/teams/engineering/org-rules/code-standards.md      # Engineering org-rules (cascades to children)
+.run/teams/engineering/org-rules/testing-policy.md      # Engineering org-rules (cascades to children)
+.run/teams/frontend/org-rules/ui-standards.md           # Frontend org-rules (would cascade to frontend's children)
+.run/teams/frontend/team-rules/component-patterns.md    # Frontend team-rules (frontend only)
+.run/teams/frontend/team-rules/accessibility.md         # Frontend team-rules (frontend only)
 ```
 
 ### Additional Loading Strategies
@@ -267,25 +275,25 @@ Rule validation runs at **spawn time** -- when the Org MCP builds the `systemPro
 **Precedence order (highest to lowest):**
 
 ```
-global rules  >  parent org-rules  >  team org-rules  >  team-rules
+system rules (baked in)  >  admin org-rules (/data/rules/)  >  ancestor org-rules (.run/teams/)  >  team-rules (.run/teams/)
 ```
 
 Higher-level rules always take precedence. Specifically:
 
-1. **Soft override:** If a lower-level rule refines or narrows a higher-level rule without contradicting it, both are loaded normally (e.g., global says "test before deploy", team-rule adds "run integration tests AND unit tests").
-2. **Hard conflict:** If a team-rule directly contradicts a global rule or an inherited org-rule, the **spawn fails with an error**. The error message identifies both rules and the conflict. The team cannot start until the conflict is resolved.
+1. **Soft override:** If a lower-level rule refines or narrows a higher-level rule without contradicting it, both are loaded normally (e.g., admin org-rules say "test before deploy", team-rule adds "run integration tests AND unit tests").
+2. **Hard conflict:** If a team-rule directly contradicts an admin org-rule or an inherited ancestor org-rule, the **spawn fails with an error**. The error message identifies both rules and the conflict. The team cannot start until the conflict is resolved.
 3. **Explicit override with `[OVERRIDE]` prefix:** A rule can include `[OVERRIDE]` as a prefix in its heading to explicitly override a parent rule on the same topic. This requires admin approval and is logged. Example:
 
 ```markdown
 # [OVERRIDE] Deploy Schedule
 
-This overrides the global Friday deploy freeze for the hotfix team.
+This overrides the admin org-rule Friday deploy freeze for the hotfix team.
 Hotfix deployments are permitted any day, including Fridays.
 ```
 
 **Validation steps at spawn:**
 
-1. Collect all rules in cascade order (global -> parent org-rules -> team org-rules -> team-rules)
+1. Collect all rules in cascade order (system rules -> admin org-rules -> ancestor org-rules -> team-rules)
 2. For each rule, extract its topic (from the `#` heading)
 3. Detect same-topic rules at different levels
 4. If contradictory and no `[OVERRIDE]` marker: fail spawn with a descriptive error
@@ -300,30 +308,31 @@ For details on who can modify rules and the governance process, see [[Self-Evolu
 
 ### File Locations
 
-| Purpose | Path |
-|---|---|
-| Global rules | `/data/rules/global/*.md` |
-| Main agent org-rules | `/data/main/org-rules/*.md` |
-| Team org-rules | `/data/teams/{name}/org-rules/*.md` |
-| Team-only rules | `/data/teams/{name}/team-rules/*.md` |
-| Skills | `/data/teams/{name}/skills/*.md` |
-| Subagent definitions | `/data/teams/{name}/subagents/*.md` |
-| Team config | `/data/teams/{name}/config.yaml` |
-| Team memory | `/data/teams/{name}/memory/` |
+| Purpose | Path | Volume |
+|---|---|---|
+| System rules | baked into image | image |
+| Admin org-rules | `/data/rules/*.md` | config volume |
+| Ancestor org-rules | `.run/teams/{name}/org-rules/*.md` | runtime workspace |
+| Team-only rules | `.run/teams/{name}/team-rules/*.md` | runtime workspace |
+| Skills | `.run/teams/{name}/skills/*.md` | runtime workspace |
+| Subagent definitions | `.run/teams/{name}/subagents/*.md` | runtime workspace |
+| Team config | `.run/teams/{name}/config.yaml` | runtime workspace |
+| Team memory | `.run/teams/{name}/memory/` | runtime workspace |
 
 ### Cascade Summary
 
 ```
-Global rules       apply to:  ALL agents
-Main org-rules     apply to:  main + ALL descendants
-Team org-rules     apply to:  team + ALL of that team's descendants
-Team team-rules    apply to:  that team ONLY
+System rules (baked in)     apply to:  ALL agents (code-enforced, cannot be overridden)
+Admin org-rules (/data/)    apply to:  ALL agents (admin-managed config volume)
+Ancestor org-rules (.run/)  apply to:  team + ALL of that team's descendants
+Team team-rules (.run/)     apply to:  that team ONLY
 ```
 
 ### Governance Summary
 
 ```
-Global rules      modifiable by:  admin only
+System rules      modifiable by:  image rebuild only
+Admin org-rules   modifiable by:  admin only
 Org-rules         modifiable by:  owning team (logged, affects descendants)
 Team-rules        modifiable by:  owning team (logged, team-scoped)
 Skills            modifiable by:  owning team (logged)

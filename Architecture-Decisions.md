@@ -68,19 +68,20 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 ---
 
-### ADR-5: config.yaml for Team Manifest with Separate Secret Files
+### ADR-5: config.yaml for Team Manifest with Inline API Keys via Provider Profiles
 
-**Status:** Accepted
+**Status:** Accepted (updated — `.env` files replaced by provider-resolver)
 
-**Context:** Team configuration needs to specify scope, allowed tools, MCP servers, provider profile, and credentials. Storing secrets inline in config.yaml would risk accidental exposure in version control or log output.
+**Context:** Team configuration needs to specify scope, allowed tools, MCP servers, provider profile, and credentials. Storing secrets inline in config.yaml would risk accidental exposure in version control or log output. An earlier iteration stored actual secret values in per-team `/data/secrets/{team}.env` files; this was replaced in the three-tier data model (see ADR-17).
 
-**Decision:** `config.yaml` is the team manifest. It contains scope keywords, tool allowlists, MCP server references, provider profile name, and secret _references_ (names only). Actual secret values live in `/data/secrets/{team}.env` files, which are git-ignored and user-managed. The Org MCP resolves secret refs at spawn time and injects values as session `env`.
+**Decision:** `config.yaml` is the team manifest. It contains scope keywords, tool allowlists, MCP server references, and a `provider_profile` name. Actual API keys are stored inline in the admin-managed provider config (`/data/config/providers.yaml`) and resolved by the provider-resolver at spawn time into `SecretString[]` values. There are no per-team `.env` files. The Org MCP injects resolved credentials as session `env`, wrapped in `SecretString` so they are scrubbed from all log output.
 
 **Consequences:**
 - config.yaml is safe to version-control and inspect. No secrets in it.
-- Secret files are separate, user-editable, and explicitly excluded from the repo.
-- The Org MCP owns resolution — teams never see raw secret values directly.
-- Operators must manage secret files manually (no built-in vault integration in v3).
+- API keys are centrally managed by admins in `/data/config/providers.yaml` (config volume), not scattered in per-team files.
+- The Org MCP and provider-resolver own resolution — teams never see raw secret values directly.
+- Credential scrubbing targets the `SecretString[]` set built at spawn time; no pattern registry needed beyond that set.
+- Removing per-team `.env` files simplifies the filesystem layout: `.run/` is pure runtime state, `/data/` is admin config.
 
 ---
 
@@ -235,7 +236,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Context:** Some rules should apply to an entire subtree of the org (e.g., "all teams under Engineering follow this coding standard"). Others should apply only to the specific team. A flat rule file per team cannot express this distinction.
 
-**Decision:** Each team has two rule directories: `org-rules/` (cascades to the current team and all its descendants) and `team-rules/` (applies only to the current team). Global rules live in `/data/rules/global/` and apply to all agents. The Org MCP builds the `systemPrompt` at spawn by walking the tree from root to the target team, concatenating: global rules → ancestor `org-rules/` (in order) → team's own `org-rules/` → team's `team-rules/`. All `.md` files in each directory are included.
+**Decision:** Each team has two rule directories: `org-rules/` (cascades to the current team and all its descendants) and `team-rules/` (applies only to the current team). Both live under `.run/teams/{name}/` (runtime workspace volume). Admin org-rules live in `/data/rules/` (config volume) and apply to all agents. System rules are baked into the image. The Org MCP builds the `systemPrompt` at spawn by concatenating: system rules (baked in) → admin org-rules (`/data/rules/`) → ancestor `org-rules/` (root to parent, in `.run/teams/`) → team's own `org-rules/` → team's `team-rules/`. All `.md` files in each directory are included.
 
 **Consequences:**
 - Org-wide policies are defined once and automatically inherited. No duplication.
@@ -259,3 +260,26 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 - First-task latency includes session spawn time. For latency-sensitive use cases, a warm-up spawn can be triggered explicitly.
 - Idle timeout must be tuned per deployment. Too short: excessive spawn churn. Too long: stale sessions consuming resources.
 - Session warmup state (tool caches, MCP handshakes) is lost on shutdown. This is accepted.
+
+---
+
+### ADR-17: Three-Tier Data Model (Image + Config Volume + Runtime Workspace)
+
+**Status:** Accepted
+
+**Context:** Early versions stored team configurations, rules, and runtime state in a mixed layout under `/data/`. This made it hard to distinguish what was immutable system behavior, what was admin-managed configuration, and what was runtime state that teams generate during operation. Teams were treated as pre-configured entities rather than runtime entities spawned on demand.
+
+**Decision:** The system uses a strict three-tier data model:
+
+1. **System rules (baked into image):** Invariants compiled into the container image at build time. Workspace boundary enforcement, secret handling, communication path rules. Cannot be changed without a new image build. Invisible to agents — enforced entirely in code.
+2. **Config volume (`/data/`):** Admin-managed configuration mounted at container start. Includes provider profiles (`/data/config/providers.yaml`), admin org-rules (`/data/rules/`), trigger definitions, and logging config. Admins edit these files; agents cannot modify them. Survives container restarts; updated by redeploying config.
+3. **Runtime workspace volume (`.run/`):** All runtime state generated during operation. Team workspaces (`.run/teams/{name}/`), SQLite database (`.run/openhive.db`), and backups (`.run/backups/`). Teams are runtime entities: they do not exist in config until spawned. Team config, rules, memory, and credentials live here.
+
+**Motivation:** Teams are runtime entities, not pre-configured fixtures. Separating immutable system behavior (image) from admin configuration (`/data/`) from runtime state (`.run/`) makes each tier independently replaceable: upgrade the image without touching config or state; update admin rules without restarting; wipe `.run/` to reset all runtime state without affecting system behavior or admin config.
+
+**Consequences:**
+- The three tiers have different operational lifecycles: image = redeploy, `/data/` = remount/edit, `.run/` = runtime mutations.
+- Admins control the config volume; teams control their `.run/teams/{name}/` subtree within the hooks-enforced boundary.
+- There are no per-team `.env` files. API keys live in `/data/config/providers.yaml` (admin-managed), not in `.run/`.
+- A clean recovery is possible by restoring `.run/openhive.db` from `.run/backups/` without touching image or config.
+- Deep hierarchies store all rule files in `.run/`; this volume must be sized appropriately for the org tree depth.
