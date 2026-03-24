@@ -283,3 +283,41 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 - There are no per-team `.env` files. API keys live in `/data/config/providers.yaml` (admin-managed), not in `.run/`.
 - A clean recovery is possible by restoring `.run/openhive.db` from `.run/backups/` without touching image or config.
 - Deep hierarchies store all rule files in `.run/`; this volume must be sized appropriately for the org tree depth.
+
+---
+
+### ADR-18: No Environment Variables for Configuration
+
+**Status:** Accepted
+
+**Context:** Early iterations used environment variables (`OPENHIVE_DATA_DIR`, `OPENHIVE_RUN_DIR`, `OPENHIVE_SYSTEM_RULES_DIR`, `OPENHIVE_LISTEN_ADDRESS`, `OPENHIVE_LOG_LEVEL`, `OPENHIVE_ENABLE_API_MESSAGE`) to configure the system. This created configuration sprawl across docker-compose.yml, Dockerfile, and code.
+
+**Decision:** All configuration lives in files under `/data/config/`. No environment variables for system behavior. Paths are hardcoded to the Docker image layout (`/data`, `/app/.run`, `/app/system-rules`). The only exception is `OPENHIVE_LISTEN_PORT` which defaults to `8080`.
+
+Configuration files:
+- `/data/config/config.yaml` — System settings (log level)
+- `/data/config/providers.yaml` — API keys, model selection, provider profiles
+- `/data/config/channels.yaml` — Channel adapters (CLI, Discord)
+- `.run/teams/{name}/config.yaml` — Per-team config (generated at runtime)
+
+**Consequences:**
+- Single source of truth: all config is in `/data/config/` (mounted as a volume).
+- No env var sprawl in docker-compose.yml.
+- `BootstrapDeps` still accepts path overrides for testing (`deps?.dataDir`, etc.) but production uses hardcoded defaults.
+- Log level is configured in `config.yaml` as `log_level: info|debug|warn|error|trace`.
+
+---
+
+### ADR-19: Full Tool Permission Inside Container
+
+**Status:** Accepted
+
+**Context:** Early designs used deny-by-default tool allowlists (`allowed_tools: [Read, Write, Edit, ...]`) and a `tool-safety.md` rule that told agents "Bash is denied by default." This made sense for a multi-tenant system but is unnecessary when the entire system runs inside a single Docker container that IS the security boundary.
+
+**Decision:** Agents inside the container get full tool access by default. `allowed_tools: ['*']` is a wildcard that means "allow all tools." The `canUseTool` callback recognizes `'*'` as "allow everything" without checking individual tool names. The `tool-safety.md` seed rule was removed.
+
+**Consequences:**
+- Agents can use Bash, Read, Write, Edit, Glob, Grep, and all MCP tools without restriction.
+- The Docker container boundary IS the security boundary, not the tool allowlist.
+- Per-team tool restrictions are still possible by setting `allowed_tools` to a specific list in the team's `config.yaml`. This is opt-in, not the default.
+- Governance hooks (workspace boundary, cross-team write blocking) still apply — they prevent agents from writing to other teams' directories regardless of tool permissions.
