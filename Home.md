@@ -16,8 +16,8 @@ See [[Architecture]] for the full technical reference.
 
 | Concept | Description |
 |---|---|
-| **Team** | An autonomous unit with its own rules, skills, secrets, and workspace. Runs as a Claude Agent SDK `query()` session. |
-| **Organization MCP Server** | The control plane. Manages team hierarchy, messaging, escalation, task queues, and scope validation. |
+| **Team** | An autonomous unit with its own rules, skills, secrets, and directory. Runs as a Claude Agent SDK `query()` session. |
+| **Organization MCP Server** | The control plane. Manages team hierarchy, messaging, escalation, task queues, and routing metadata. |
 | **Rules** | Markdown files that define behavior. Three types: global rules, `org-rules/` (cascade to sub-teams), and `team-rules/` (team-only). |
 | **Skills** | Step-by-step procedures in markdown. Agents follow skills for known tasks. Skills evolve independently. |
 | **Triggers** | Events that dispatch tasks: schedules, messages, keywords, webhooks. |

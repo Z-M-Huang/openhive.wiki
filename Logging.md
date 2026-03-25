@@ -22,7 +22,7 @@ Every operation produces structured log entries:
 - **Task flow:** delegation, queue insertion, dispatch, completion, failure, re-queue (with correlation IDs)
 - **Escalation:** escalation sent, received, resolved, timeout (with full escalation chain)
 - **Tool calls:** tool name, input summary, duration, result summary, hook decisions (via PreToolUse/PostToolUse)
-- **Scope admission:** accept/reject with matching keywords and scores
+- **Routing:** list_teams queries, delegation target selection
 - **Triggers:** fire, dedup hit, dedup miss, rate limit, dispatch target
 - **Rule loading:** which rules loaded, cascade order, any conflicts detected
 - **MCP operations:** MCP tool calls, MCP server connections/disconnections

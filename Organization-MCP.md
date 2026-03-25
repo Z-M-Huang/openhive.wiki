@@ -1,17 +1,18 @@
 # Organization MCP Server (Control Plane)
 
-The Org MCP Server is the sole authority for team orchestration. It owns the org tree, enforces parent-child communication boundaries, manages task admission, and provides audit trails.
+The Org MCP Server is the sole authority for team orchestration. It owns the org tree, enforces parent-child communication boundaries, manages task routing, and provides audit trails.
 
 ## Tools
 
 | Tool | Purpose | Who Can Call | Enforcement |
 |---|---|---|---|
 | `spawn_team(name, config?, init_context?, credentials?)` | Create a new `query()` session from config. Optionally passes user context and credentials to the team. Auto-queues a bootstrap task. | Any team (becomes parent) | Records parent-child in org tree. Validates config. Enforces `org` in mcp_servers. |
-| `delegate_task(team, task, priority?)` | Send a task to a child team | Parent of target only | Validates caller is parent. Runs scope admission. Enqueues in priority queue. |
-| `query_team(team, query)` | Synchronously query a child team and return its response | Parent of target only | Validates caller is parent. Runs scope admission. |
+| `delegate_task(team, task, priority?)` | Send a task to a child team | Parent of target only | Validates caller is parent. Enqueues in priority queue. |
+| `query_team(team, query)` | Synchronously query a child team and return its response | Parent of target only | Validates caller is parent. |
 | `escalate(message)` | Send an issue to the caller's parent | Any team with a parent | Delivers to immediate parent only. Logged with correlation ID. |
 | `send_message(target, msg)` | Direct message to parent or child | Any team | Validates target is caller's direct parent or child. |
 | `get_status(team?)` | Query status of managed teams | Any team | Returns only the caller's own children. Shows queue depth, current task, pending tasks. |
+| `list_teams(recursive?)` | List child teams with descriptions, scope keywords, and status for routing decisions | Any team | Returns only the caller's own children (and optionally their descendants). Provides team name, description, keywords, status, queue depth. |
 | `shutdown_team(name)` | End a child team's session | Parent of target only | Persists pending tasks to SQLite. Marks team as idle. |
 
 ## Communication Flow
@@ -26,7 +27,7 @@ sequenceDiagram
     User->>Main: "Build a login page"
     Main->>Main: Decide: delegate to Engineering
     Main->>Eng: delegate_task("engineering", "Build login page")
-    Note over Eng: Scope check passes (accepts: "development")
+    Note over Eng: Matches keywords: "development"
     Eng->>Eng: Decide: delegate UI work to Frontend
     Eng->>FE: delegate_task("frontend", "Build login page UI")
     FE->>FE: Execute task with react-dev subagent
@@ -35,18 +36,20 @@ sequenceDiagram
     Main-->>User: "Login page is ready"
 ```
 
-## Scope Admission Control
+## LLM-Driven Routing
 
-When `delegate_task` or `query_team` is called, the Org MCP runs scope validation **before** dispatching:
+Routing decisions are made by the LLM (parent agent), not by keyword-matching code. The `list_teams` tool provides the parent with all the information it needs to choose the right child team for a task.
 
-1. Load the target team's config — if config is missing or corrupt, **reject immediately** (fail-closed)
-2. Extract keywords from the task/query description
-3. Check against the target team's `scope.accepts` (must match at least one)
-4. Check against `scope.rejects` (must match none)
-5. If no keyword matches either list, the task is admitted (the agent decides)
-6. If rejected, return an error to the caller immediately — the parent must re-route
+### Workflow
 
-When creating teams without a `config_path`, `scope_accepts` with at least one keyword is required. Without scope keywords, the team would reject all delegated tasks.
+1. Parent calls `list_teams(recursive: true)` to see its children (and optionally the full subtree)
+2. Each entry includes: team name, description, scope keywords (as routing hints), status, and pending queue depth
+3. The parent LLM reads the team descriptions and keywords, then decides which child best fits the task
+4. Parent calls `delegate_task` or `query_team` targeting the chosen child
+
+Scope keywords are stored in the `scope_keywords` SQLite table and serve as **routing hints** for the LLM — they help the parent agent understand what each team handles. There is no automated keyword-matching gate; the LLM makes the routing decision using the full context of the task and the available teams.
+
+When creating teams without a `config_path`, providing `scope_accepts` keywords is recommended so that `list_teams` can surface useful routing metadata to parent agents.
 
 ---
 
@@ -103,9 +106,9 @@ sequenceDiagram
 
 Cross-branch communication always traverses through the nearest common ancestor. No shortcuts -- unless rules define explicit shortcuts for common patterns.
 
-### Scenario 2: Scope Rejection and Re-routing
+### Scenario 2: LLM-Driven Re-routing
 
-A task is delegated to the wrong team.
+The parent agent uses `list_teams` to pick the right team. If the initial choice was wrong, the child team escalates back.
 
 ```mermaid
 sequenceDiagram
@@ -113,18 +116,16 @@ sequenceDiagram
     participant OrgMCP as Org MCP Server
     participant Eng as Engineering
 
-    Main->>OrgMCP: delegate_task("operations", "Refactor the auth module")
-    Note over OrgMCP: Scope check: "refactor" matches operations rejects list
-    OrgMCP-->>Main: REJECTED: "development" tasks outside operations scope
-    Note over Main: Task never reached Operations. Re-route to Engineering.
+    Main->>OrgMCP: list_teams(recursive: true)
+    OrgMCP-->>Main: [{name: "operations", keywords: ["monitoring", "logs"]}, {name: "engineering", keywords: ["development", "refactor"]}]
+    Note over Main: "Refactor" matches engineering's keywords. Route there.
     Main->>OrgMCP: delegate_task("engineering", "Refactor the auth module")
-    Note over OrgMCP: Scope check passes (engineering accepts: "development")
     OrgMCP->>Eng: Dispatch task
     Eng->>Eng: Execute refactoring task
     Eng-->>Main: "Auth module refactored"
 ```
 
-Scope rejection happens inside the Org MCP's `delegate_task` handler (code-enforced), **before** the task is dispatched to the target team. The target team never sees the rejected task. The parent receives the rejection error and must re-route.
+Routing is an LLM decision. The parent inspects team descriptions and keywords from `list_teams`, then delegates to the best match. If a task reaches the wrong team, the child escalates back to its parent for re-routing.
 
 ### Scenario 4: Priority Queue Ordering
 
@@ -154,7 +155,7 @@ sequenceDiagram
 
     User->>Main: "We need a dedicated team for the Q4 marketing campaign"
     Main->>OrgMCP: spawn_team("marketing-q4", config)
-    Note over OrgMCP: config = { description: "Q4 marketing campaign team",<br/>scope: { accepts: ["marketing", "campaign", "content"] },<br/>allowed_tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],<br/>provider_profile: "default-sonnet" }
+    Note over OrgMCP: config = { description: "Q4 marketing campaign team",<br/>scope_accepts: ["marketing", "campaign", "content"],<br/>allowed_tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],<br/>provider_profile: "default-sonnet" }<br/>Scope keywords stored in SQLite scope_keywords table
     OrgMCP->>OrgMCP: Create .run/teams/marketing-q4/config.yaml + memory/
     OrgMCP->>MQ4: Spawn query() session
     OrgMCP->>OrgMCP: Auto-queue bootstrap task (critical priority)
@@ -177,7 +178,7 @@ Key points:
 
 - `spawn_team` creates the config.yaml, writes credentials and init context to `memory/`, spawns the session, and auto-queues a bootstrap task.
 - The new team inherits its parent's org-rules automatically (rule cascade applies).
-- The new team's `scope.accepts` controls what tasks it will admit.
+- The new team's scope keywords (stored in SQLite) serve as routing hints visible via `list_teams`.
 - All teams automatically get `org` in their `mcp_servers` list, ensuring they can escalate, delegate, and communicate.
 - The bootstrap task triggers the team to create its own skills, memory, and configure itself based on the init context.
 - When the initiative ends, `shutdown_team` persists any pending work and archives the team's memory for future reference.

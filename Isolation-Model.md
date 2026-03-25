@@ -17,9 +17,9 @@ This is an explicit design choice: the trust boundary is the container. Within i
 | Shared data | Explicit `.run/shared/` directory | Teams must explicitly place files there; not in any team's cwd |
 | Credential protection | SecretString class + log transport scrubber | Defense in depth: class wrapping + transport-layer scrubbing + audit |
 
-## Workspace Paths
+## Team Directory Paths
 
-Team workspaces are located at `.run/teams/{name}/` within the container. The `cwd` option passed to each SDK session is set to this path. Path traversal outside this root is blocked by PreToolUse hooks.
+Team directories are located at `.run/teams/{name}/` within the container. The `cwd` option passed to each SDK session is set to this path. Path traversal outside this root is blocked by PreToolUse hooks.
 
 ## Governance Hook Classifications
 
@@ -29,15 +29,15 @@ The PreToolUse hook evaluates each file-system or tool operation against the fol
 |---|---|---|
 | system-rules (baked into image) | block violation | Immutable invariants; cannot be overridden by any config |
 | admin-org-rules (`/data/rules/`) | block violation | Admin-managed policies; teams cannot override |
-| own-team workspace (`.run/teams/{name}/`) | allow | Team operates within its own workspace |
-| other-team workspace (`.run/teams/{other}/`) | block | Cross-team file access is never permitted |
+| own-team directory (`.run/teams/{name}/`) | allow | Team operates within its own directory |
+| other-team directory (`.run/teams/{other}/`) | block | Cross-team file access is never permitted |
 
 ## Defense in Depth
 
 Invariant enforcement uses three layers:
 
 1. **SDK hooks (PreToolUse / PostToolUse)** -- intercept tool calls before and after execution; block workspace escapes, audit timing
-2. **Tool handler validation** -- Org MCP tools validate caller identity, parent-child relationships, scope admission
+2. **Tool handler validation** -- Org MCP tools validate caller identity, parent-child relationships
 3. **Credential scrubbing** -- SDK `stderr` callback + Pino transport strip secret values from all output before it reaches any log sink
 4. **Post-execution audit** -- structured logging of all operations for review
 

@@ -31,7 +31,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 **Consequences:**
 - The Org MCP supports unlimited tree depth. The SDK `agents` option is flat (one session, one level).
 - All cross-team communication is mediated by the Org MCP, enabling audit logging and scope enforcement at a single point.
-- The control plane is explicit code, not implicit SDK behavior. This makes escalation path enforcement, admission control, and task queuing deterministic.
+- The control plane is explicit code, not implicit SDK behavior. This makes escalation path enforcement, routing, and task queuing deterministic.
 - Adds ~500 lines of code that must be maintained. The trade-off is accepted: this is the system's core invariant enforcer.
 
 ---
@@ -74,7 +74,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Context:** Team configuration needs to specify scope, allowed tools, MCP servers, provider profile, and credentials. Storing secrets inline in config.yaml would risk accidental exposure in version control or log output. An earlier iteration stored actual secret values in per-team `/data/secrets/{team}.env` files; this was replaced in the three-tier data model (see ADR-17).
 
-**Decision:** `config.yaml` is the team manifest. It contains scope keywords, tool allowlists, MCP server references, and a `provider_profile` name. Actual API keys are stored inline in the admin-managed provider config (`/data/config/providers.yaml`) and resolved by the provider-resolver at spawn time into `SecretString[]` values. There are no per-team `.env` files. The Org MCP injects resolved credentials as session `env`, wrapped in `SecretString` so they are scrubbed from all log output.
+**Decision:** `config.yaml` is the team manifest. It contains tool allowlists, MCP server references, and a `provider_profile` name. Scope keywords have moved to the SQLite `scope_keywords` table (see ADR-20). Actual API keys are stored inline in the admin-managed provider config (`/data/config/providers.yaml`) and resolved by the provider-resolver at spawn time into `SecretString[]` values. There are no per-team `.env` files. The Org MCP injects resolved credentials as session `env`, wrapped in `SecretString` so they are scrubbed from all log output.
 
 **Consequences:**
 - config.yaml is safe to version-control and inspect. No secrets in it.
@@ -203,7 +203,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Context:** Some hierarchical agent systems use distinct node types: a special "orchestrator" type at the top, "worker" types at the leaves, and "manager" types in between. This requires different code paths for each type.
 
-**Decision:** All team nodes are structurally identical. Every team is a `query()` session with a `config.yaml`, a rule set, a workspace `cwd`, an optional task queue, and optional child teams. What a node _does_ (orchestrate, execute, monitor) is defined entirely by its rules, not by its type. The Org MCP applies the same spawn, delegate, escalate, and shutdown logic to every node regardless of depth.
+**Decision:** All team nodes are structurally identical. Every team is a `query()` session with a `config.yaml`, a rule set, a `cwd` (the team directory), an optional task queue, and optional child teams. What a node _does_ (orchestrate, execute, monitor) is defined entirely by its rules, not by its type. The Org MCP applies the same spawn, delegate, escalate, and shutdown logic to every node regardless of depth.
 
 **Consequences:**
 - No special-casing in code for orchestrator vs. worker vs. manager nodes.
@@ -273,7 +273,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 1. **System rules (baked into image):** Invariants compiled into the container image at build time. Workspace boundary enforcement, secret handling, communication path rules. Cannot be changed without a new image build. Invisible to agents — enforced entirely in code.
 2. **Config volume (`/data/`):** Admin-managed configuration mounted at container start. Includes provider profiles (`/data/config/providers.yaml`), admin org-rules (`/data/rules/`), trigger definitions, and logging config. Admins edit these files; agents cannot modify them. Survives container restarts; updated by redeploying config.
-3. **Runtime workspace volume (`.run/`):** All runtime state generated during operation. Team workspaces (`.run/teams/{name}/`), SQLite database (`.run/openhive.db`), and backups (`.run/backups/`). Teams are runtime entities: they do not exist in config until spawned. Team config, rules, memory, and credentials live here.
+3. **Runtime workspace volume (`.run/`):** All runtime state generated during operation. Team directories (`.run/teams/{name}/`), SQLite database (`.run/openhive.db`), and backups (`.run/backups/`). Teams are runtime entities: they do not exist in config until spawned. Team config, rules, memory, and credentials live here.
 
 **Motivation:** Teams are runtime entities, not pre-configured fixtures. Separating immutable system behavior (image) from admin configuration (`/data/`) from runtime state (`.run/`) makes each tier independently replaceable: upgrade the image without touching config or state; update admin rules without restarting; wipe `.run/` to reset all runtime state without affecting system behavior or admin config.
 
@@ -321,3 +321,36 @@ Configuration files:
 - The Docker container boundary IS the security boundary, not the tool allowlist.
 - Per-team tool restrictions are still possible by setting `allowed_tools` to a specific list in the team's `config.yaml`. This is opt-in, not the default.
 - Governance hooks (workspace boundary, cross-team write blocking) still apply — they prevent agents from writing to other teams' directories regardless of tool permissions.
+
+---
+
+### ADR-20: Scope Keywords in SQLite with Effective Scope via Recursive CTE
+
+**Status:** Superseded by ADR-21
+
+**Context:** Scope keywords were originally stored in each team's `config.yaml` under a `scope` section with `accepts` and `rejects` lists. This had two problems: (1) a parent team had no automatic visibility into what its descendants could handle, requiring manual duplication of keywords up the tree; (2) the `rejects` list added complexity without clear value — a task not in `accepts` is already out-of-scope.
+
+**Decision:** Move scope keywords from config.yaml to a `scope_keywords` SQLite table. Remove the `rejects` concept entirely (accepts-only model). Compute **effective scope** at query time as the union of a team's own keywords and all its descendants' keywords, using a recursive CTE on the org tree. `spawn_team` writes scope keywords to SQLite at creation time.
+
+**Consequences:**
+- Parent scope automatically expands when a child team is created with new keywords, and contracts when a child is removed. No manual propagation.
+- The accepts-only model simplifies admission logic: if a task keyword is in the effective scope, admit; otherwise reject.
+- Scope queries require a recursive CTE join, but the org tree is small (tens to hundreds of nodes) so performance is not a concern.
+- Scope keywords are no longer visible in config.yaml. Operators must query SQLite or use `get_status` to inspect a team's effective scope.
+
+---
+
+### ADR-21: LLM-Driven Routing with list_teams (Supersedes ADR-20)
+
+**Status:** Accepted
+
+**Context:** ADR-20 introduced keyword-gated scope admission: a recursive CTE computed each team's "effective scope" (own keywords UNION descendants' keywords), and `delegate_task`/`query_team` rejected tasks whose description did not match any keyword. In practice, this created several problems: (1) keyword extraction from natural-language task descriptions was brittle and produced false rejections; (2) maintaining keyword lists added operator burden without proportional safety benefit; (3) the LLM already has the context to make better routing decisions than a keyword matcher.
+
+**Decision:** Remove the automated scope admission gate from `delegate_task` and `query_team`. Add a new `list_teams` tool that returns child teams with their descriptions, scope keywords, status, and queue depth. The parent LLM calls `list_teams` to inspect available teams, then makes the routing decision itself. Scope keywords remain in the `scope_keywords` SQLite table but serve as **routing hints** for the LLM, not as an automated gate. The effective scope recursive CTE is removed.
+
+**Consequences:**
+- No more false rejections from keyword mismatches. The LLM routes based on full task context, team descriptions, and keywords together.
+- `delegate_task` and `query_team` no longer run scope validation — they only validate parent-child relationships. This simplifies the code path.
+- Routing quality depends on the LLM's judgment. A poorly prompted parent agent could route tasks to the wrong team. Mitigated by clear team descriptions and scope keywords as hints.
+- The `list_teams` tool adds a round-trip before delegation, but the cost is negligible compared to the task execution itself.
+- Scope keywords are still useful: they appear in `list_teams` output and help the LLM understand each team's domain without reading full configs.

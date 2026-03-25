@@ -8,9 +8,8 @@ name: operations
 parent: main
 description: "Monitors logs and system health"
 
-scope:
-  accepts: ["monitoring", "logging", "alerting", "incident-response", "health-check"]
-  rejects: ["development", "marketing", "finance"]
+# Scope keywords are stored in the SQLite scope_keywords table, not here.
+# spawn_team writes scope_accepts to SQLite at creation time.
 
 allowed_tools:                     # deny-by-default allowlist
   - Read
@@ -31,7 +30,7 @@ maxTurns: 50                       # optional, defaults to 50
 
 - `allowed_tools` defines what the team can use. Enforcement is via the SDK's `canUseTool` callback (not `allowedTools`, which only auto-approves). The callback checks each tool call against this list and denies unlisted tools. Glob patterns (e.g., `mcp__loggly-mcp__*`) are supported.
 - `provider_profile` selects from centrally approved profiles. Teams cannot specify raw API URLs or keys.
-- `scope` drives automated admission control in the Org MCP before the task reaches the agent.
+- Scope keywords are stored in the SQLite `scope_keywords` table and serve as routing hints for `list_teams`. Parent agents call `list_teams` to see each child's keywords, description, and status, then make routing decisions based on the full context.
 
 ---
 
@@ -40,9 +39,8 @@ maxTurns: 50                       # optional, defaults to 50
 Each team's full directory is scaffolded under `.run/teams/{name}/` when spawned:
 
 ```
-.run/teams/operations/
-├── config.yaml        # Team manifest (written by spawn_team)
-├── workspace/         # Agent cwd — where the team does its work
+.run/teams/operations/              # Team cwd — where the team does its work
+├── config.yaml        # Team manifest (written by spawn_team; write-protected by governance hook)
 ├── memory/            # Persistent memory (survives session restarts)
 ├── org-rules/         # Rules that cascade to all child teams
 ├── team-rules/        # Rules that apply only to this team (like CLAUDE.md)
@@ -50,7 +48,7 @@ Each team's full directory is scaffolded under `.run/teams/{name}/` when spawned
 └── subagents/         # WHO does things — personality and skill references
 ```
 
-All subdirectories under `workspace/` and the sibling directories (`memory/`, `org-rules/`, `team-rules/`, `skills/`, `subagents/`) are exposed to the agent via `additionalDirectories` at session creation.
+The team directory itself is the agent's `cwd`. `additionalDirectories` is empty (`[]`) — the team operates entirely within its own directory tree.
 
 ---
 
@@ -120,7 +118,7 @@ Each team has exactly two rule directories:
 | Source | What It Provides | When Loaded |
 |---|---|---|
 | `systemPrompt` (concatenated cascade) | Core rules from the full cascade | Session start |
-| `settingSources: ["project"]` | CLAUDE.md from workspace directory | Session start |
+| `settingSources: ["project"]` | CLAUDE.md from the team's directory | Session start |
 | Document MCP server | Detailed reference rules, historical memory | On demand (RAG) |
 | Direct file reads | Team-specific overrides or one-off rules | As needed during execution |
 
@@ -176,7 +174,7 @@ If bootstrap fails, crash recovery resets it to pending for retry.
 
 ### Credentials
 
-Credentials are stored in `config.yaml` under the `credentials` section. The system injects them into the agent's prompt as a read-only `--- Team Credentials ---` section. Teams cannot modify their own credentials — `config.yaml` is not in `additionalDirectories`.
+Credentials are stored in `config.yaml` under the `credentials` section. The system injects them into the agent's prompt as a read-only `--- Team Credentials ---` section. Teams cannot modify their own credentials — `config.yaml` is write-protected by the governance hook.
 
 ```yaml
 # .run/teams/operations/config.yaml
@@ -185,8 +183,7 @@ description: Monitors Loggly
 credentials:
   loggly_subdomain: Z-M-Huang
   loggly_token: <token>
-scope:
-  accepts: [loggly, logs]
+# Scope keywords (loggly, logs) are in SQLite — routing hints for list_teams
 mcp_servers:
   - org
 allowed_tools: ['*']
@@ -197,7 +194,7 @@ maxTurns: 100
 Credential values are automatically:
 - Injected into the system prompt so the agent can use them
 - Redacted from logs and agent output by the credential scrubber
-- Protected from agent modification (config.yaml is outside workspace boundary)
+- Protected from agent modification (config.yaml is write-protected by governance hook)
 
 ---
 

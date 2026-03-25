@@ -10,7 +10,7 @@ OpenHive v3 is a rules-first agentic system. Behavior lives in markdown rules; i
 
 - [Architecture Overview](#architecture-overview)
 - [Uniform Recursive Design](#uniform-recursive-design)
-- [[Organization-MCP]] -- Control plane: org tree, tools, scope admission, task queue, escalation scenarios
+- [[Organization-MCP]] -- Control plane: org tree, tools, routing metadata (list_teams), task queue, escalation scenarios
 - [[Team-Configuration]] -- config.yaml, secrets, provider profiles, rule cascade, skills/subagents, memory
 - [[SDK-Integration]] -- Session spawning, SDK options, on-demand team spawning
 - [[Isolation-Model]] -- Cooperative isolation, mechanisms, defense in depth
@@ -40,13 +40,13 @@ graph TB
         end
 
         subgraph sessions["Agent Sessions (query() calls)"]
-            main["Main Agent Session<br/>cwd: .run/teams/main/workspace<br/>MCP: org, channels, sqlite, fs, doc"]
+            main["Main Agent Session<br/>cwd: .run/teams/main<br/>MCP: org, channels, sqlite, fs, doc"]
 
-            eng["Engineering Session<br/>cwd: .run/teams/engineering/workspace<br/>MCP: org, fs-scoped, doc"]
+            eng["Engineering Session<br/>cwd: .run/teams/engineering<br/>MCP: org, fs-scoped, doc"]
 
-            ops["Operations Session<br/>cwd: .run/teams/operations/workspace<br/>MCP: org, loggly, fs-scoped, doc"]
+            ops["Operations Session<br/>cwd: .run/teams/operations<br/>MCP: org, loggly, fs-scoped, doc"]
 
-            fe["Frontend Session<br/>cwd: .run/teams/frontend/workspace<br/>MCP: org, fs-scoped, doc"]
+            fe["Frontend Session<br/>cwd: .run/teams/frontend<br/>MCP: org, fs-scoped, doc"]
         end
 
         bootstrap --> orgmcp
@@ -77,7 +77,7 @@ graph TB
 Key points:
 
 - **Single container** -- all teams run as SDK `query()` sessions in one process. No Docker-per-team.
-- **Organization MCP Server** -- the control plane. Manages hierarchy, messaging, escalation, task queues, scope admission.
+- **Organization MCP Server** -- the control plane. Manages hierarchy, messaging, escalation, task queues, routing metadata (list_teams).
 - **Channel adapters** -- the only component unique to the main agent. Everything else is uniform.
 - **Trigger Engine** -- fires tasks into teams via the Org MCP on schedule, message, keyword, or webhook events.
 - **SQLite** -- durable workflow state (task queues, org tree, dedup). Sessions are disposable.
@@ -154,7 +154,6 @@ These rules are bundled at image build time. They cannot be changed without rebu
 └── teams/
     ├── engineering/
     │   ├── config.yaml                  # Team manifest
-    │   ├── workspace/                   # Team cwd (SDK-scoped)
     │   ├── memory/                      # Persistent team memory
     │   │   ├── MEMORY.md
     │   │   ├── decisions.md
@@ -172,7 +171,6 @@ These rules are bundled at image build time. They cannot be changed without rebu
     │       └── reviewer.md
     ├── operations/
     │   ├── config.yaml
-    │   ├── workspace/
     │   ├── memory/
     │   ├── org-rules/
     │   ├── team-rules/
@@ -180,7 +178,6 @@ These rules are bundled at image build time. They cannot be changed without rebu
     │   └── subagents/
     └── frontend/
         ├── config.yaml
-        ├── workspace/
         ├── memory/
         ├── org-rules/
         ├── team-rules/
@@ -203,10 +200,9 @@ These rules are bundled at image build time. They cannot be changed without rebu
 | `/app/system-rules/` | Image build | Core ethics and capability rules; immutable at runtime |
 | `/data/config/` | Admin | Provider profiles and channel config; mounted read-only |
 | `/data/rules/` | Admin | Org-level rules seeded by admin; not writable by agents |
-| `.run/openhive.db` | Runtime | SQLite: task queues, org tree, trigger dedup |
+| `.run/openhive.db` | Runtime | SQLite: task queues, org tree, routing keywords, trigger dedup |
 | `.run/triggers.yaml` | Admin / Runtime | Trigger Engine configuration |
-| `.run/teams/{name}/` | Individual team | All team-specific config, rules, skills, memory |
-| `.run/teams/{name}/workspace/` | Team (cwd) | Working directory scoped by SDK; hooks enforce boundaries |
+| `.run/teams/{name}/` | Team (cwd) | Team directory and working directory; contains config, rules, skills, memory; hooks enforce boundaries |
 | `.run/teams/{name}/org-rules/` | Team + descendants | Rules that cascade to this team's sub-teams |
 | `.run/teams/{name}/team-rules/` | Team only | Rules for this team; do not cascade |
 | `.run/teams/{name}/subagents/` | Team | Agent identity definitions (WHO) |
@@ -224,14 +220,13 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | Component | ~Lines | Purpose |
 |---|---|---|
 | Channel adapters (Discord, CLI, Slack) | ~500 | Receive messages from humans, relay to main agent |
-| Organization MCP Server | ~500 | Org tree, messaging, escalation, scope admission, priority queue |
-| Scope validator | ~100 | Validate scope keywords; provider-resolver reads `api_key` directly (no secret refs) |
+| Organization MCP Server | ~500 | Org tree, messaging, escalation, routing metadata (list_teams), priority queue |
 | Trigger Engine | ~250 | Schedule/message/keyword/webhook handlers + dedup + rate limiting |
 | SDK hook functions | ~200 | Workspace boundary enforcement, audit logging, credential scrubbing |
 | Entry point (`entrypoint.ts` + `index.ts` + `bootstrap-helpers.ts`) | ~200 | Process setup, wire MCP servers, triggers, health checks, start main agent |
 | `api/message-endpoint.ts` | ~100 | POST /api/message — inbound HTTP message handler |
 | `sessions/skill-loader.ts` | ~100 | Load skills/*.md and subagents/*.md for a team session |
-| State persistence (SQLite) | ~150 | Org tree, task queues, trigger dedup, backup routines |
+| State persistence (SQLite) | ~150 | 7 tables: org tree, task queues, routing keywords, trigger dedup, backup routines |
 | Shared utilities (types, errors, logging) | ~300 | Error handling, structured logging, TypeScript interfaces |
 
 ### Key source files
@@ -273,7 +268,7 @@ Hooks are TypeScript code in the codebase, referenced by name in config. They ca
 | Decision | Choice | Rationale |
 |---|---|---|
 | Container strategy | Single container | SDK provides per-session isolation (cwd, env, hooks, scoped MCP). No Docker-per-team overhead. |
-| Hierarchy mechanism | Organization MCP Server | Custom MCP as control plane manages hierarchy, admission, audit. Unlimited depth. |
+| Hierarchy mechanism | Organization MCP Server | Custom MCP as control plane manages hierarchy, routing, audit. Unlimited depth. |
 | Team config format | config.yaml per team | Declarative manifest: scope, tools, MCP servers, provider profile. |
 | Tool restrictions | Deny-by-default allowlists | Teams get explicit tool allowlists. Unlisted tools are blocked. |
 | Invariant enforcement | SDK hooks + tool handler validation + audit | Defense in depth. No single layer trusted alone. |
