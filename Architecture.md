@@ -228,7 +228,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | Scope validator | ~100 | Validate scope keywords; provider-resolver reads `api_key` directly (no secret refs) |
 | Trigger Engine | ~250 | Schedule/message/keyword/webhook handlers + dedup + rate limiting |
 | SDK hook functions | ~200 | Workspace boundary enforcement, audit logging, credential scrubbing |
-| Bootstrap / entry point (`index.ts` + `bootstrap-helpers.ts`) | ~200 | Wire MCP servers, triggers, health checks, start main agent; helpers extracted from index.ts |
+| Entry point (`entrypoint.ts` + `index.ts` + `bootstrap-helpers.ts`) | ~200 | Process setup, wire MCP servers, triggers, health checks, start main agent |
 | `api/message-endpoint.ts` | ~100 | POST /api/message — inbound HTTP message handler |
 | `sessions/skill-loader.ts` | ~100 | Load skills/*.md and subagents/*.md for a team session |
 | State persistence (SQLite) | ~150 | Org tree, task queues, trigger dedup, backup routines |
@@ -238,21 +238,30 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 
 ```
 src/
-├── index.ts                       # Entry point: wires everything together
-├── bootstrap-helpers.ts           # Extracted bootstrap utilities (new)
+├── entrypoint.ts                  # Process entry: uncaught-exception handler, then imports index.ts
+├── index.ts                       # App bootstrap: wires MCP, triggers, health, starts main agent
+├── bootstrap-helpers.ts           # Extracted bootstrap utilities
+├── health.ts                      # GET /health endpoint
 ├── api/
-│   └── message-endpoint.ts        # POST /api/message handler (new)
+│   └── message-endpoint.ts        # POST /api/message handler
 ├── sessions/
-│   └── skill-loader.ts            # Loads skills/*.md and subagents/*.md (new)
+│   ├── team-registry.ts           # Team lifecycle: spawn, shutdown, query, config cache
+│   ├── message-handler.ts         # WS/API message → SDK query() → response (with credential scrubbing)
+│   ├── query-options.ts           # Builds SDK query() options (rules, skills, memory, hooks, MCP)
+│   ├── skill-loader.ts            # Loads skills/*.md and subagents/*.md for a team session
+│   └── can-use-tool.ts            # Deny-by-default tool allowlist from config.yaml
+├── org-mcp/
+│   ├── registry.ts                # Tool registry: schema extraction, tool definitions
+│   ├── http-server.ts             # Stateless HTTP org-MCP server (Fastify)
+│   └── tools/                     # spawn-team, delegate-task, query-team, shutdown-team, etc.
+├── logging/
+│   └── credential-scrubber.ts     # Scrubs secret values from logs and agent output
 ├── providers/
 │   └── provider-resolver.ts       # Resolves provider from providers.yaml; reads api_key directly
-├── context/
-│   └── context-builder.ts         # Builds session context; does NOT handle secrets
 └── hooks/
-    ├── workspace-boundary.ts      # PreToolUse: block file access outside team's cwd
-    ├── audit-logger.ts            # PreToolUse: log task start; PostToolUse: log completion + timing
-    ├── credential-scrubber.ts     # stderr callback + Pino transport: strip secret values from all output
-    └── index.ts                   # Exports all hooks and scrubbing utilities by name
+    ├── workspace-boundary.ts      # PreToolUse: block file access outside team's dirs
+    ├── audit-logger.ts            # PreToolUse/PostToolUse: log tool usage + timing
+    └── index.ts                   # Exports all hooks by name
 ```
 
 Hooks are TypeScript code in the codebase, referenced by name in config. They cascade like rules: global hooks apply to all teams, parent hooks cascade to children.

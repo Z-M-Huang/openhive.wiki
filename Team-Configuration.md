@@ -156,6 +156,51 @@ Subagent definitions are loaded into the SDK's `agents` option at session creati
 
 ---
 
+## Team Initialization
+
+When a team is spawned via `spawn_team`, it goes through an automatic bootstrap process:
+
+1. **Scaffolding** — directories are created, config.yaml is written
+2. **Credentials** — if provided, written to `memory/credentials.yaml` (flat key-value YAML)
+3. **Init context** — if provided, written to `memory/init-context.md` (user's full instructions)
+4. **Bootstrap task** — auto-queued at critical priority
+5. **Self-bootstrap** — the team reads its init context and credentials, then creates its own skills, memory, and subagent definitions
+
+The bootstrap task includes instructions for the team to:
+- Read `memory/init-context.md` and `memory/credentials.yaml`
+- Create skill files in `skills/` for its core tasks
+- Write `memory/context.md` with its identity and configuration
+- Create `memory/.bootstrapped` as an idempotency marker
+
+If bootstrap fails, crash recovery resets it to pending for retry.
+
+### Credentials
+
+Credentials are stored in `config.yaml` under the `credentials` section. The system injects them into the agent's prompt as a read-only `--- Team Credentials ---` section. Teams cannot modify their own credentials — `config.yaml` is not in `additionalDirectories`.
+
+```yaml
+# .run/teams/operations/config.yaml
+name: operations
+description: Monitors Loggly
+credentials:
+  loggly_subdomain: Z-M-Huang
+  loggly_token: <token>
+scope:
+  accepts: [loggly, logs]
+mcp_servers:
+  - org
+allowed_tools: ['*']
+provider_profile: default
+maxTurns: 100
+```
+
+Credential values are automatically:
+- Injected into the system prompt so the agent can use them
+- Redacted from logs and agent output by the credential scrubber
+- Protected from agent modification (config.yaml is outside workspace boundary)
+
+---
+
 ## Memory System
 
 Each team has persistent memory stored on disk. Memory survives session restarts because it is filesystem-based, not tied to SDK sessions.
@@ -164,22 +209,28 @@ Each team has persistent memory stored on disk. Memory survives session restarts
 
 ```
 .run/teams/{name}/memory/
-├── MEMORY.md           # Index and recent summary
-├── decisions.md        # Key decisions made by this team
-├── lessons.md          # Lessons learned from past tasks
+├── MEMORY.md           # Auto-injected into prompt (the only auto-injected file)
+├── init-context.md     # Setup instructions (written by spawn_team, read during bootstrap)
+├── .bootstrapped       # Idempotency marker (written by team after bootstrap)
+└── ...                 # Any other files the team creates (read on demand)
 ```
 
-### Loading Strategy
+### How Memory Works
 
-| Memory Type | Storage | How Loaded | When |
-|---|---|---|---|
-| Recent memories | `MEMORY.md` summary | Appended to `systemPrompt` at spawn | Session start |
-| Historical memories | `decisions.md`, `lessons.md`, etc. | Retrieved via Document MCP (RAG) | On demand during execution |
-| Parent context | Parent team's memory directory | Read-only access | On demand |
+Memory files are **automatically injected** into the system prompt at every session start. The injection follows a priority system:
+
+| File | Injection | When |
+|---|---|---|
+| `MEMORY.md` | **Auto-injected** into system prompt | Every interaction |
+| `init-context.md` | Read tool (on demand) | During bootstrap |
+| Other `.md` files | Read tool (on demand) | As needed |
+
+**Only `MEMORY.md` is auto-injected.** No fallbacks. The team writes and maintains this single file as its persistent memory — like a CLAUDE.md for the team. It should contain identity, current state, key decisions, and references.
 
 **Key constraints:**
 
-- Memory is managed by the Org MCP, not by SDK conventions (`settingSources` is not used for memory)
-- Teams can read (but not write) their parent team's memory for organizational context
-- Retention policy: auto-archive after configurable N days, summarize old memories, lazy RAG loading
-- Memory files are NOT loaded via `settingSources` — the Org MCP controls what goes into `systemPrompt`
+- Memory is injected by the system into `systemPrompt.append` alongside rules and skills
+- Teams manage their own memory size — no hard cap, but a warning is logged if memory exceeds 12000 chars
+- Credential values are scrubbed from logs by the credential redaction system
+- The `memory/.bootstrapped` marker prevents re-initialization on recovery
+- Corrupt memory files are silently skipped (fail-open, not fail-closed)

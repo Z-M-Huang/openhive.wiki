@@ -47,6 +47,12 @@ Rule governance is enforced by SDK hooks (~100 lines of TypeScript). When an age
 
 ---
 
+## Bootstrap as Evolution Entry Point
+
+Self-evolution begins at team creation. When a team is spawned, it runs a bootstrap task that creates its initial skills, memory, and configuration. This is the "seed" of the evolution cycle — the team starts with a baseline it creates itself, then refines those skills through the detect-propose-validate-apply-monitor cycle as it encounters real tasks.
+
+---
+
 ## Evolution Flow
 
 ```

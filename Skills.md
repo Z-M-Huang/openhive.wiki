@@ -138,6 +138,21 @@ For each file changed:
 - **Escalate** if the PR touches areas outside your team's scope.
 ```
 
+## Initial Skill Creation (Bootstrap)
+
+When a team is first spawned, its `skills/` directory is empty. The team creates its own initial skills during the bootstrap process:
+
+1. The auto-queued bootstrap task instructs the team to read its init context and credentials
+2. Based on its purpose and scope, the team creates skill files tailored to its tasks
+3. For example, an operations team monitoring Loggly might create:
+   - `skills/check-logs.md` — procedure for querying the Loggly API
+   - `skills/generate-report.md` — procedure for creating status reports
+   - `skills/alert-check.md` — procedure for detecting anomalies
+
+Skills are NOT pre-provisioned — the team generates them based on its configuration and purpose. This ensures skills are specific and relevant to the team's actual work.
+
+---
+
 ## Skill Evolution
 
 Skills evolve independently from agent definitions. Changing a skill's steps does not require modifying any subagent that references it. This separation means:

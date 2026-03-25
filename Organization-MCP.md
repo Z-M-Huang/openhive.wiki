@@ -1,13 +1,14 @@
 # Organization MCP Server (Control Plane)
 
-The Org MCP Server (~500 lines) is the sole authority for team orchestration. It owns the org tree, enforces parent-child communication boundaries, manages task admission, and provides audit trails.
+The Org MCP Server is the sole authority for team orchestration. It owns the org tree, enforces parent-child communication boundaries, manages task admission, and provides audit trails.
 
 ## Tools
 
 | Tool | Purpose | Who Can Call | Enforcement |
 |---|---|---|---|
-| `spawn_team(name, config)` | Create a new `query()` session from config.yaml | Any team (becomes parent) | Records parent-child in org tree. Validates config. |
+| `spawn_team(name, config?, init_context?, credentials?)` | Create a new `query()` session from config. Optionally passes user context and credentials to the team. Auto-queues a bootstrap task. | Any team (becomes parent) | Records parent-child in org tree. Validates config. Enforces `org` in mcp_servers. |
 | `delegate_task(team, task, priority?)` | Send a task to a child team | Parent of target only | Validates caller is parent. Runs scope admission. Enqueues in priority queue. |
+| `query_team(team, query)` | Synchronously query a child team and return its response | Parent of target only | Validates caller is parent. Runs scope admission. |
 | `escalate(message)` | Send an issue to the caller's parent | Any team with a parent | Delivers to immediate parent only. Logged with correlation ID. |
 | `send_message(target, msg)` | Direct message to parent or child | Any team | Validates target is caller's direct parent or child. |
 | `get_status(team?)` | Query status of managed teams | Any team | Returns only the caller's own children. Shows queue depth, current task, pending tasks. |
@@ -36,13 +37,16 @@ sequenceDiagram
 
 ## Scope Admission Control
 
-When `delegate_task` is called, the Org MCP runs scope validation **before** dispatching:
+When `delegate_task` or `query_team` is called, the Org MCP runs scope validation **before** dispatching:
 
-1. Extract keywords from the task description
-2. Check against the target team's `scope.accepts` (must match at least one)
-3. Check against `scope.rejects` (must match none)
-4. If no keyword matches either list, the task is admitted (the agent decides)
-5. If rejected, return an error to the caller immediately -- the parent must re-route
+1. Load the target team's config — if config is missing or corrupt, **reject immediately** (fail-closed)
+2. Extract keywords from the task/query description
+3. Check against the target team's `scope.accepts` (must match at least one)
+4. Check against `scope.rejects` (must match none)
+5. If no keyword matches either list, the task is admitted (the agent decides)
+6. If rejected, return an error to the caller immediately — the parent must re-route
+
+When creating teams without a `config_path`, `scope_accepts` with at least one keyword is required. Without scope keywords, the team would reject all delegated tasks.
 
 ---
 
@@ -151,10 +155,11 @@ sequenceDiagram
     User->>Main: "We need a dedicated team for the Q4 marketing campaign"
     Main->>OrgMCP: spawn_team("marketing-q4", config)
     Note over OrgMCP: config = { description: "Q4 marketing campaign team",<br/>scope: { accepts: ["marketing", "campaign", "content"] },<br/>allowed_tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],<br/>provider_profile: "default-sonnet" }
-    OrgMCP->>OrgMCP: Create .run/teams/marketing-q4/config.yaml
-    OrgMCP->>OrgMCP: Generate initial rules from parent org-rules
+    OrgMCP->>OrgMCP: Create .run/teams/marketing-q4/config.yaml + memory/
     OrgMCP->>MQ4: Spawn query() session
+    OrgMCP->>OrgMCP: Auto-queue bootstrap task (critical priority)
     OrgMCP-->>Main: Team "marketing-q4" created
+    Note over MQ4: Bootstrap task runs: team creates skills, memory, configures itself
 
     Main->>OrgMCP: delegate_task("marketing-q4", "Draft Q4 campaign brief")
     OrgMCP->>MQ4: Dispatch task
@@ -170,8 +175,10 @@ sequenceDiagram
 
 Key points:
 
-- `spawn_team` creates the config.yaml, resolves secrets and provider profile, and spawns the session in one call.
+- `spawn_team` creates the config.yaml, writes credentials and init context to `memory/`, spawns the session, and auto-queues a bootstrap task.
 - The new team inherits its parent's org-rules automatically (rule cascade applies).
 - The new team's `scope.accepts` controls what tasks it will admit.
+- All teams automatically get `org` in their `mcp_servers` list, ensuring they can escalate, delegate, and communicate.
+- The bootstrap task triggers the team to create its own skills, memory, and configure itself based on the init context.
 - When the initiative ends, `shutdown_team` persists any pending work and archives the team's memory for future reference.
 - The team's config.yaml and memory remain on disk after shutdown. The team can be re-spawned later if needed.
