@@ -192,9 +192,70 @@ maxTurns: 100
 ```
 
 Credential values are automatically:
-- Injected into the system prompt so the agent can use them
+- Retrieved on demand via `get_credential(key)` — never injected into the system prompt
 - Redacted from logs and agent output by the credential scrubber
 - Protected from agent modification (config.yaml is write-protected by governance hook)
+
+---
+
+## Browser Configuration
+
+Teams can be granted browser automation capabilities by adding a `browser:` section to their config.yaml. Browser tools are proxied through the org-MCP BrowserRelay, which manages a shared @playwright/mcp child process.
+
+```yaml
+# .run/teams/web-scraper/config.yaml
+name: web-scraper
+description: Web scraping and browser automation
+browser:
+  allowed_domains:         # optional — if omitted, all URLs allowed
+    - "*.example.com"
+    - "example.com"
+  timeout_ms: 30000        # optional, default 30000
+mcp_servers:
+  - org
+allowed_tools: ['*']
+provider_profile: default
+maxTurns: 100
+```
+
+### Gating
+
+Browser tools are gated at two levels:
+
+1. **Gate 1 (MCP registration):** Browser tools only appear in org-MCP when the BrowserRelay is available (i.e., @playwright/mcp is installed). Each tool call additionally checks that the calling team has a `browser:` config — teams without it receive `"browser tools not enabled for this team"`.
+
+2. **Gate 2 (allowed_tools):** The SDK's `canUseTool` callback enforces the team's `allowed_tools` list. Even if a team has `browser:` config, browser tool calls are denied unless `allowed_tools` includes them (or uses `*`).
+
+### Domain Allowlist
+
+When `allowed_domains` is specified, `browser_navigate` validates the target URL's hostname against the list before forwarding to the relay:
+
+- Exact match: `example.com` matches `example.com`
+- Glob match: `*.example.com` matches `sub.example.com` (but not `example.com` itself)
+- No scheme or IP restrictions — all schemes and IPs are allowed
+- If `allowed_domains` is omitted or empty, all URLs are allowed without validation
+
+### BrowserRelay Architecture
+
+```
+org-MCP (localhost:3001)
+  ┌──────────────────────────────┐
+  │ browser_navigate handler     │
+  │  1. Gate 1: browser: config? │
+  │  2. Domain allowlist check   │
+  │  3. relay.callTool(...)      │
+  └──────────┬───────────────────┘
+             │
+  ┌──────────▼───────────────────┐
+  │ BrowserRelay                 │
+  │  - @playwright/mcp via stdio │
+  │  - Lazy connect on first use │
+  │  - Idle TTL auto-cleanup     │
+  │  - Reconnect on demand       │
+  └──────────────────────────────┘
+```
+
+The relay is initialized at startup as a background task (non-blocking). It spawns the @playwright/mcp CLI as a child process with `--headless --no-sandbox` and communicates via the MCP stdio transport. After 5 minutes of inactivity, the browser process is automatically closed. The next tool call triggers a reconnect.
 
 ---
 

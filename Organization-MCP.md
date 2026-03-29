@@ -22,6 +22,15 @@ The Org MCP Server is the sole authority for team orchestration. It owns the org
 | `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team | Parent of target only | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
 | `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?)` | Update an existing trigger's config, task, or settings | Parent of target only | Validates caller is parent. If trigger is active, handlers are re-registered automatically. |
 | `shutdown_team(name)` | End a child team's session | Parent of target only | Persists pending tasks to SQLite. Removes triggers. Marks team as idle. |
+| **Browser Tools** (require `browser:` config) | | | |
+| `browser_navigate(url)` | Navigate to a URL | Teams with `browser:` config | Gate 1: team must have `browser:` config. Domain allowlist enforced if `allowed_domains` specified. Proxied through BrowserRelay → @playwright/mcp. |
+| `browser_snapshot()` | Take an accessibility snapshot of the current page | Teams with `browser:` config | Returns YAML accessibility tree with element refs. |
+| `browser_screenshot()` | Take a visual screenshot | Teams with `browser:` config | Returns ImageContent (base64 PNG). |
+| `browser_click(element?, ref?)` | Click an element on the page | Teams with `browser:` config | Uses element text or ref from snapshot. |
+| `browser_type(text, element?, ref?)` | Type text into an element | Teams with `browser:` config | Targets element by text or ref. |
+| `browser_go_back()` | Navigate back in browser history | Teams with `browser:` config | |
+| `browser_go_forward()` | Navigate forward in browser history | Teams with `browser:` config | |
+| `browser_close()` | Close the browser tab | Teams with `browser:` config | |
 
 ## Communication Flow
 

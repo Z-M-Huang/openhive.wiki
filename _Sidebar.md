@@ -10,6 +10,7 @@
 - [[SDK-Integration]]
 - [[Isolation-Model]]
 - [[Channel-Adapters]]
+- [[Browser-Proxy]]
 - [[Triggers]]
 - [[Logging]]
 - [[Durability-Recovery]]

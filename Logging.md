@@ -53,10 +53,11 @@ teams:
 All log output is scrubbed before reaching ANY transport. Secret values are inline API keys resolved by the provider-resolver at spawn time; they are never read from `.env` files.
 
 1. **`SecretString` class** -- wraps all secret values (including inline API keys from provider-resolver); `toString()` returns `[REDACTED]`. The `SecretString[]` array of active credentials is registered at spawn time as the scrub list. First line of defense.
-2. **Team credential scrubbing** -- `PreToolUse` and `PostToolUse` audit hooks receive team credential values (from `config.yaml`) as `rawSecrets` and pass them to `scrubSecrets()`. This ensures team API keys are redacted from tool input/output logged by audit hooks. Values shorter than 4 characters are excluded to prevent over-redaction.
-3. **SDK `stderr` callback** -- intercepts SDK process output, scrubs all registered `SecretString` values before forwarding to Pino.
-4. **Inline scrubbing layers** -- `scrubSecrets()` utility applied at multiple points: hooks, handlers, task consumer. Scrubs all registered secret values before any output reaches log sinks.
-5. **PostToolUse hooks** -- scrub tool results before they enter the conversation context.
-6. **Agent response scrubbing** -- `handleMessage` and `TaskConsumer` scrub team credential values from SDK responses before returning or storing results.
+2. **Team credential scrubbing** -- `PreToolUse` and `PostToolUse` audit hooks receive team credential values (from `config.yaml`) as `rawSecrets` and pass them to `scrubSecrets()`. This ensures team API keys are redacted from tool input/output logged by audit hooks. Values shorter than 8 characters are excluded to prevent over-redaction (aligned with `credential-scrubber.ts` threshold).
+3. **Dynamic credential extraction** -- The audit hooks also inspect `tool_input.credentials` at call time and augment the scrub list with any credential values found. This catches credentials passed dynamically (e.g., via `spawn_team` with new credentials) that weren't in the pre-built `rawSecrets` list. Extraction is tool-agnostic — any tool passing a `credentials` object benefits.
+4. **SDK `stderr` callback** -- intercepts SDK process output, scrubs all registered `SecretString` values before forwarding to Pino.
+5. **Inline scrubbing layers** -- `scrubSecrets()` utility applied at multiple points: hooks, handlers, task consumer. Scrubs all registered secret values before any output reaches log sinks.
+6. **PostToolUse hooks** -- scrub tool results before they enter the conversation context. Scrubbing happens **before** truncation to prevent partial secret leakage at the 200-character cutoff boundary.
+7. **Agent response scrubbing** -- `handleMessage` and `TaskConsumer` scrub team credential values from SDK responses before returning or storing results.
 
 No secret value ever appears in any log transport.
