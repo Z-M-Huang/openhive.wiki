@@ -148,7 +148,7 @@ The cascade above covers what is loaded into `systemPrompt` at spawn. Agents hav
 | Source | What It Provides | When Loaded |
 |---|---|---|
 | `systemPrompt` (cascade) | Core rules from the full hierarchy | Session start |
-| `settingSources: ["project"]` | CLAUDE.md from the team's workspace | Session start |
+| `settingSources: ["project"]` | CLAUDE.md from the team's directory | Session start |
 | Document MCP server | Detailed reference rules, large procedure docs | On demand (RAG) |
 | Direct file reads | One-off rules or situational overrides | As needed |
 

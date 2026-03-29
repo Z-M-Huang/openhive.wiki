@@ -154,11 +154,11 @@ Do NOT attempt to:
 ## File System
 
 Your working directory (cwd) is set by the system. You can read and write files
-within your workspace. Attempting to access files outside your workspace will
+within your directory. Attempting to access files outside your directory will
 be blocked by enforcement hooks.
 
 Key directories:
-- Your workspace: where you do your work (cwd)
+- Your team directory: where you do your work (cwd)
 - Your memory: persistent notes that survive session restarts
 - Shared directory: .run/shared/ for cross-team file exchange
 
@@ -192,7 +192,7 @@ not your direct parent or children.
 
 - No internet access unless an MCP server provides it
 - No ability to install packages or modify the system
-- No access to other teams' workspaces, secrets, or rules
+- No access to other teams' directories, secrets, or rules
 - No ability to modify global rules
 - No persistent memory between sessions except through memory files
 ```

@@ -3,11 +3,13 @@
 - [[Home]]
 
 **Architecture**
+- [[Design-Principles]]
 - [[Architecture]]
 - [[Organization-MCP]]
 - [[Team-Configuration]]
 - [[SDK-Integration]]
 - [[Isolation-Model]]
+- [[Channel-Adapters]]
 - [[Triggers]]
 - [[Logging]]
 - [[Durability-Recovery]]

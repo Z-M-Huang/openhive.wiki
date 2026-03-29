@@ -20,12 +20,13 @@ See [[Architecture]] for the full technical reference.
 | **Organization MCP Server** | The control plane. Manages team hierarchy, messaging, escalation, task queues, and routing metadata. |
 | **Rules** | Markdown files that define behavior. Three types: global rules, `org-rules/` (cascade to sub-teams), and `team-rules/` (team-only). |
 | **Skills** | Step-by-step procedures in markdown. Agents follow skills for known tasks. Skills evolve independently. |
-| **Triggers** | Events that dispatch tasks: schedules, messages, keywords, webhooks. |
+| **Triggers** | Events that dispatch tasks: schedules, messages, keywords. Managed via MCP tools, stored in SQLite. |
 
 ## Documentation
 
 | Page | Description |
 |---|---|
+| [[Design-Principles]] | Core principles: Agent as a Feature, rules-first, uniform recursion |
 | [[Architecture]] | System architecture, data layout, isolation model, SDK integration |
 | [[Rules-Architecture]] | Rule format, cascade, governance, skills, self-evolution |
 | [[Architecture-Decisions]] | ADR log — every design decision with rationale |

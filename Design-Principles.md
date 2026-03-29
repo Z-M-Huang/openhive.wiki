@@ -1,0 +1,44 @@
+# Design Principles
+
+## Agent as a Feature
+
+OpenHive treats every AI agent as a first-class product feature, not a backend implementation detail.
+Every user message flows directly to an AI agent. The agent decides the response -- whether that's
+an immediate answer, a clarification question, an acknowledgment before starting work, or a delegation
+to a specialized team. MCP servers provide tools the agent CAN use, but the agent drives all decisions.
+
+This principle shapes every design choice:
+
+| Principle | Implication |
+|-----------|-------------|
+| Messages go to AI first | No hardcoded routing, static responses, or middleware logic between user and agent |
+| Agent decides the response shape | Acks, clarifications, and errors are all AI-generated |
+| Tools are capabilities, not controllers | MCP tools (org, triggers, credentials) extend what agents can do, they don't dictate behavior |
+| Progressive interaction | Agents stream their thinking -- first text as ack, tool progress as updates, final text as result |
+
+## Rules-First, Code-Second
+
+Behavior lives in markdown rule files, not TypeScript. Code handles only what rules cannot:
+channel I/O, invariant enforcement, session lifecycle, and hook execution.
+
+## Uniform Recursive Design
+
+Every team node -- from the main assistant to a temporary project team -- has the identical structure:
+config.yaml, memory/, skills/, subagents/, org-rules/, team-rules/. A team can spawn children
+that are structurally identical to itself.
+
+## Cooperative Isolation
+
+Teams operate within workspace boundaries enforced by hooks. Cross-team communication traverses
+the org tree through parent-child channels. No shortcuts unless explicitly defined in rules.
+
+## Disposable Sessions, Durable State
+
+Sessions are ephemeral -- each message spawns a fresh Claude Agent SDK `query()` call.
+State persists through files (MEMORY.md, skills, rules) and SQLite (org tree, task queue, triggers).
+A container restart loses nothing.
+
+## Self-Evolution with Governance
+
+Agents can modify their own skills, rules, and memory -- but only within governance boundaries.
+A PreToolUse hook validates every write against allowed paths and patterns.

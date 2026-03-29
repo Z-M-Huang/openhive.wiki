@@ -6,14 +6,22 @@ The Org MCP Server is the sole authority for team orchestration. It owns the org
 
 | Tool | Purpose | Who Can Call | Enforcement |
 |---|---|---|---|
-| `spawn_team(name, config?, init_context?, credentials?)` | Create a new `query()` session from config. Optionally passes user context and credentials to the team. Auto-queues a bootstrap task. | Any team (becomes parent) | Records parent-child in org tree. Validates config. Enforces `org` in mcp_servers. |
-| `delegate_task(team, task, priority?)` | Send a task to a child team | Parent of target only | Validates caller is parent. Enqueues in priority queue. |
+| `spawn_team(name, config?, init_context?, credentials?)` | Create a new `query()` session from config. Optionally passes user context and credentials to the team. Auto-queues a bootstrap task. | Any team (becomes parent) | Records parent-child in org tree. Validates config. Enforces `org` in mcp_servers. Bootstrap task inherits originating channel for notification routing. |
+| `delegate_task(team, task, priority?)` | Send a task to a child team | Parent of target only | Validates caller is parent. Enqueues in priority queue. Threads originating channel for targeted notification routing. |
 | `query_team(team, query)` | Synchronously query a child team and return its response | Parent of target only | Validates caller is parent. |
 | `escalate(message)` | Send an issue to the caller's parent | Any team with a parent | Delivers to immediate parent only. Logged with correlation ID. |
 | `send_message(target, msg)` | Direct message to parent or child | Any team | Validates target is caller's direct parent or child. |
 | `get_status(team?)` | Query status of managed teams | Any team | Returns only the caller's own children. Shows queue depth, current task, pending tasks. |
 | `list_teams(recursive?)` | List child teams with descriptions, scope keywords, and status for routing decisions | Any team | Returns only the caller's own children (and optionally their descendants). Provides team name, description, keywords, status, queue depth. |
-| `shutdown_team(name)` | End a child team's session | Parent of target only | Persists pending tasks to SQLite. Marks team as idle. |
+| `get_credential(key)` | Retrieve a credential value at runtime | Any team with credentials | Returns the raw value from the team's `config.yaml` credentials section. Never logged or exposed in prompts. |
+| `create_trigger(team, name, type, config, task)` | Create a new trigger in `pending` state | Parent of target only | Validates caller is parent. Stores trigger config in SQLite `trigger_configs` table. |
+| `enable_trigger(team, name)` | Activate a pending or disabled trigger | Parent of target only | Validates caller is parent. Sets state to `active`, registers handler in engine. |
+| `disable_trigger(team, name)` | Deactivate a trigger | Parent of target only | Validates caller is parent. Sets state to `disabled`, unregisters handler. |
+| `list_triggers(team)` | List all triggers and their states | Parent of target only | Returns trigger name, type, state, failure count for each trigger. |
+| `test_trigger(team, name)` | Fire a trigger once for testing | Parent of target only | Enqueues task without changing trigger state. Supports `max_turns` override. |
+| `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team | Parent of target only | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
+| `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?)` | Update an existing trigger's config, task, or settings | Parent of target only | Validates caller is parent. If trigger is active, handlers are re-registered automatically. |
+| `shutdown_team(name)` | End a child team's session | Parent of target only | Persists pending tasks to SQLite. Removes triggers. Marks team as idle. |
 
 ## Communication Flow
 

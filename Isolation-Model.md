@@ -38,7 +38,7 @@ Invariant enforcement uses three layers:
 
 1. **SDK hooks (PreToolUse / PostToolUse)** -- intercept tool calls before and after execution; block workspace escapes, audit timing
 2. **Tool handler validation** -- Org MCP tools validate caller identity, parent-child relationships
-3. **Credential scrubbing** -- SDK `stderr` callback + Pino transport strip secret values from all output before it reaches any log sink
+3. **Credential scrubbing** -- SDK `stderr` callback + inline credential scrubbing layers strip secret values from all output before it reaches any log sink
 4. **Post-execution audit** -- structured logging of all operations for review
 
 No single layer is trusted alone.

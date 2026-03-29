@@ -33,7 +33,7 @@ Every operation produces structured log entries:
 Logs go to **two destinations** simultaneously:
 
 1. **stdout** -- Structured JSON via Pino. Default sink. Always active. Enables `docker logs`, log aggregation, and piping to external services.
-2. **SQLite** -- All log entries at `info` level and above persisted to `/data/logs.db` for querying, retention, and replay. Schema: `(timestamp, level, team, task_id, correlation_id, event_type, message, context_json)`.
+2. **SQLite** -- All log entries at `info` level and above persisted to `.run/openhive.db` `log_entries` table. Schema: `(id, level, message, context, duration_ms, created_at)`. Context is a JSON string containing structured metadata (team, taskId, tool name, etc.).
 
 Users can add additional transports (Loggly, file rotation, etc.) via `/data/config/logging.yaml`:
 
@@ -53,8 +53,10 @@ teams:
 All log output is scrubbed before reaching ANY transport. Secret values are inline API keys resolved by the provider-resolver at spawn time; they are never read from `.env` files.
 
 1. **`SecretString` class** -- wraps all secret values (including inline API keys from provider-resolver); `toString()` returns `[REDACTED]`. The `SecretString[]` array of active credentials is registered at spawn time as the scrub list. First line of defense.
-2. **SDK `stderr` callback** -- intercepts SDK process output, scrubs all registered `SecretString` values before forwarding to Pino.
-3. **Pino scrubbing transport** -- final layer: regex-based scrubbing of any remaining registered secret patterns in serialized log output before writing to stdout or SQLite.
-4. **PostToolUse hooks** -- can scrub tool results before they enter the conversation context.
+2. **Team credential scrubbing** -- `PreToolUse` and `PostToolUse` audit hooks receive team credential values (from `config.yaml`) as `rawSecrets` and pass them to `scrubSecrets()`. This ensures team API keys are redacted from tool input/output logged by audit hooks. Values shorter than 4 characters are excluded to prevent over-redaction.
+3. **SDK `stderr` callback** -- intercepts SDK process output, scrubs all registered `SecretString` values before forwarding to Pino.
+4. **Inline scrubbing layers** -- `scrubSecrets()` utility applied at multiple points: hooks, handlers, task consumer. Scrubs all registered secret values before any output reaches log sinks.
+5. **PostToolUse hooks** -- scrub tool results before they enter the conversation context.
+6. **Agent response scrubbing** -- `handleMessage` and `TaskConsumer` scrub team credential values from SDK responses before returning or storing results.
 
 No secret value ever appears in any log transport.

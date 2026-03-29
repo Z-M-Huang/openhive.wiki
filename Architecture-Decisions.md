@@ -107,13 +107,13 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Context:** Several team workflows require scheduled execution (e.g., nightly health checks, periodic log reviews). The Claude Agent SDK provides no built-in scheduling or cron capability.
 
-**Decision:** Implement a Trigger Engine (~250 lines) in the bootstrap layer. It supports four trigger types via a formal TypeScript interface: `schedule` (cron), `message`, `keyword`, and `webhook`. Trigger configs are defined in `/data/rules/triggers.yaml`. When a trigger fires, it calls `orgMcp.delegateTask(team, task)`. SQLite-backed deduplication and per-source rate limiting prevent duplicate task injection.
+**Decision:** Implement a Trigger Engine (~250 lines) in the bootstrap layer. It supports three trigger types via a formal TypeScript interface: `schedule` (cron), `message`, and `keyword`. Trigger configs are stored in the SQLite `trigger_configs` table and managed via 6 MCP tools (`create_trigger`, `enable_trigger`, `disable_trigger`, `list_triggers`, `test_trigger`, `update_trigger`). At startup, `loadFromStore()` loads all active triggers from SQLite. When a trigger fires, it calls `delegateTask(team, task)` to enqueue in the task queue. SQLite-backed deduplication and per-source rate limiting prevent duplicate task injection. A circuit breaker automatically disables triggers after consecutive failures.
 
 **Consequences:**
 - Scheduling is a first-class system feature, not an afterthought.
 - The formal `Trigger` interface makes adding new trigger types straightforward.
 - Deduplication state persists across restarts (SQLite). Trigger events are idempotent.
-- The Trigger Engine is custom code that must be tested. Failure modes: missed triggers (cron drift), duplicate tasks (dedup failure), webhook replay attacks.
+- The Trigger Engine is custom code that must be tested. Failure modes: missed triggers (cron drift), duplicate tasks (dedup failure), runaway schedule execution.
 
 ---
 

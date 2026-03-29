@@ -8,8 +8,8 @@ name: operations
 parent: main
 description: "Monitors logs and system health"
 
-# Scope keywords are stored in the SQLite scope_keywords table, not here.
-# spawn_team writes scope_accepts to SQLite at creation time.
+# Scope keywords are stored in the SQLite scope_keywords table.
+# spawn_team writes initial scope_accepts; update_team can add/remove keywords later.
 
 allowed_tools:                     # deny-by-default allowlist
   - Read

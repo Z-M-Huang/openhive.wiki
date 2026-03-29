@@ -25,14 +25,8 @@ const teamSession = query({
     // --- Environment ---
     mcpServers: buildMcpConfig(teamConfig),            // from config.yaml mcp_servers
     env: resolveProvider(teamConfig.provider_profile, providers).env,  // API key from providers.yaml
-    cwd: `{runDir}/teams/{teamName}/workspace`,
-    additionalDirectories: [                           // other dirs agents may access
-      `{runDir}/teams/{teamName}/memory`,
-      `{runDir}/teams/{teamName}/org-rules`,
-      `{runDir}/teams/{teamName}/team-rules`,
-      `{runDir}/teams/{teamName}/skills`,
-      `{runDir}/teams/{teamName}/subagents`,
-    ],
+    cwd: `{runDir}/teams/{teamName}`,
+    additionalDirectories: [],                         // team cwd covers all subdirs
     model: resolveProvider(teamConfig.provider_profile, providers).model,
 
     // --- Hooks (invariant enforcement) ---
@@ -75,7 +69,7 @@ Three separate root directories govern where configuration, data, and runtime st
 |---|---|---|
 | `systemRulesDir` | baked into image | System-level rules (immutable, operator-managed) |
 | `dataDir` | volume mount | Admin org rules (`rules/*.md`), `providers.yaml` |
-| `runDir` | `.run/` | Per-team runtime dirs (`teams/{name}/workspace`, `memory`, etc.) |
+| `runDir` | `.run/` | Per-team runtime dirs (`teams/{name}/`, `memory`, etc.) |
 
 All team working directories are rooted under `{runDir}/teams/{teamName}/`.
 

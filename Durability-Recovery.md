@@ -4,11 +4,13 @@
 
 | State | Persisted In | Purpose |
 |---|---|---|
-| Org tree (parent-child relationships) | SQLite | Rebuild hierarchy on restart |
-| Task queues (status, priority, correlation IDs) | SQLite | Resume pending work |
-| Team status (active/idle/shutdown) | SQLite | Know which teams to re-spawn |
-| Trigger dedup state (event IDs, TTLs) | SQLite | Prevent duplicate processing |
-| Escalation correlation IDs | SQLite | Track cross-team workflows |
+| Org tree (parent-child relationships) | SQLite `org_tree` | Rebuild hierarchy on restart |
+| Task queues (status, priority, correlation IDs) | SQLite `task_queue` | Resume pending work |
+| Team status (active/idle/shutdown) | SQLite `team_status` | Know which teams to re-spawn |
+| Trigger dedup state (event IDs, TTLs) | SQLite `trigger_dedup` | Prevent duplicate processing |
+| Trigger configurations (state, circuit breaker) | SQLite `trigger_configs` | Restore active triggers on restart |
+| Escalation correlation IDs | SQLite `escalation_correlations` | Track cross-team workflows |
+| Channel interactions (message log) | SQLite `channel_interactions` | Audit trail of channel I/O |
 
 ## What Is Disposable
 
@@ -27,7 +29,8 @@ flowchart TD
     E --> G[Feed pending tasks to re-spawned sessions]
     G --> H[Resume trigger engine]
     F --> H
-    H --> I[System operational]
+    H --> I[Load triggers from SQLite trigger_configs]
+    I --> J[System operational]
 ```
 
 On restart:
@@ -35,7 +38,8 @@ On restart:
 2. Re-spawn sessions from `.run/teams/{name}/config.yaml` for teams with pending tasks (sessions are never resumed -- always fresh)
 3. Re-queue pending tasks from SQLite state
 4. Memory files provide context continuity across the fresh sessions
-5. Resume the Trigger Engine
+5. Load active triggers from SQLite `trigger_configs` table via `triggerEngine.loadFromStore()`
+6. Resume the Trigger Engine (schedule handlers start firing)
 
 ## Crash During Task Execution
 
