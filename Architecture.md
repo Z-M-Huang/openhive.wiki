@@ -35,7 +35,7 @@ graph TB
             bootstrap["Bootstrap"]
             channels["Channel Adapters<br/>WebSocket / Discord / CLI"]
             orgmcp["Organization MCP Server<br/>(Control Plane)"]
-            hooks["SDK Hook Functions"]
+            hooks["Tool Guards + withAudit() Wrappers"]
             triggers["Trigger Engine"]
             sqlite["SQLite State Store"]
         end
@@ -201,7 +201,7 @@ These rules are bundled at image build time. They cannot be changed without rebu
 | `/data/config/` | Admin | Provider profiles and channel config; mounted read-only |
 | `/data/rules/` | Admin | Org-level rules seeded by admin; not writable by agents |
 | `.run/openhive.db` | Runtime | SQLite: task queues, org tree, routing keywords, trigger dedup, trigger configs, channel interactions |
-| `.run/teams/{name}/` | Team (cwd) | Team directory and working directory; contains config, rules, skills, memory; hooks enforce boundaries |
+| `.run/teams/{name}/` | Team (cwd) | Team directory and working directory; contains config, rules, skills, memory; tool guards enforce boundaries |
 | `.run/teams/{name}/org-rules/` | Team + descendants | Rules that cascade to this team's sub-teams |
 | `.run/teams/{name}/team-rules/` | Team only | Rules for this team; do not cascade |
 | `.run/teams/{name}/subagents/` | Team | Agent identity definitions (WHO) |
@@ -226,9 +226,9 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | `sessions/task-consumer.ts` + `message-handler.ts` | ~250 | Poll task queue, spawn sessions, route notifications, credential redaction |
 | `sessions/ai-engine.ts` + `provider-registry.ts` + `mcp-bridge.ts` | ~300 | AI SDK streamText() runner, multi-provider registry, MCP client bridge |
 | `sessions/tools/` (6 tools + guards + audit) | ~400 | Built-in Read/Write/Edit/Glob/Grep/Bash tools with inline security guards |
-| `sessions/query-options.ts` + `skill-loader.ts` + `subagent-factory.ts` | ~250 | Build session config, load skills/*.md, create subagent tool definitions |
+| `sessions/skill-loader.ts` + `subagent-factory.ts` + `prompt-builder.ts` | ~250 | Load skills/*.md, create subagent tool definitions, assemble system prompt |
 | State persistence (SQLite + Drizzle ORM) | ~300 | 9 tables: org_tree, scope_keywords, task_queue, trigger_dedup, team_status, log_entries, escalation_correlations, trigger_configs, channel_interactions |
-| Credential scrubbing + secrets | ~150 | `scrubSecrets()` utility, `SecretString` class, inline scrubbing in hooks/handlers |
+| Credential scrubbing + secrets | ~150 | `scrubSecrets()` + `scrubCredentialsFromContent()` in credential-scrubber.ts, `SecretString` class |
 | Shared utilities (types, errors, logging, config) | ~300 | Error handling, structured logging, TypeScript interfaces, YAML config validation |
 
 ### Key source files
@@ -251,7 +251,7 @@ src/
 │   ├── provider-registry.ts       # Multi-provider registry (Anthropic, OpenAI, etc.)
 │   ├── mcp-bridge.ts              # MCP client bridge for org-MCP tool discovery
 │   ├── subagent-factory.ts        # Converts subagent/*.md → AI SDK tool() definitions
-│   ├── query-options.ts           # Builds AI session config (rules, skills, memory, tools)
+│   ├── prompt-builder.ts          # Assembles system prompt from rules, skills, memory
 │   ├── skill-loader.ts            # Loads skills/*.md and subagents/*.md for a team session
 │   ├── team-registry.ts           # Tracks active team sessions
 │   └── tools/                     # Built-in tools: read, write, edit, glob, grep, bash,
@@ -289,16 +289,11 @@ src/
 │   ├── types.ts                   # Core types: TriggerConfig, TeamConfig, TriggerState, etc.
 │   ├── interfaces.ts              # Store interfaces: ITriggerConfigStore, ITaskQueueStore, etc.
 │   ├── org-tree.ts                # In-memory org tree with SQLite persistence
-│   └── errors.ts                  # ConfigError and domain error types
-├── recovery/
-│   └── startup-recovery.ts        # Crash recovery: re-queue pending tasks, clean up orphans
-└── hooks/
-    ├── types.ts                   # Local hook type definitions (replaces SDK hook types)
-    ├── workspace-boundary.ts      # Path boundary utilities (used by built-in tool guards)
-    ├── governance.ts              # Governance path checking (system-rules, admin-rules protection)
-    ├── audit-logger.ts            # Audit logging with dynamic credential extraction
-    ├── credential-write-guard.ts  # Blocks credential values from being written to files
-    └── index.ts                   # Exports all hooks by name
+│   ├── errors.ts                  # ConfigError, domain error types, errorMessage() utility
+│   ├── credential-utils.ts       # extractStringCredentials() — centralized credential extraction
+│   └── safe-json.ts              # safeJsonParse<T>() — JSON.parse with error logging
+└── recovery/
+    └── startup-recovery.ts        # Crash recovery: re-queue pending tasks, clean up orphans
 ```
 
 Guards are implemented as inline wrappers inside each built-in tool's `execute()` function. This replaces the previous SDK hook system with direct enforcement at the tool level.

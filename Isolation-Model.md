@@ -22,11 +22,11 @@ This is an explicit design choice: the trust boundary is the container. Within i
 
 Team directories are located at `.run/teams/{name}/` within the container. The `cwd` option passed to each session's built-in tools is set to this path. Path traversal outside this root is blocked by inline tool guards in each file-system tool's `execute()` function.
 
-## Governance Hook Classifications
+## Governance Classifications
 
-The PreToolUse hook evaluates each file-system or tool operation against the following classification:
+The `classifyPath()` function in tool-guards.ts evaluates each file-system operation against the following classification:
 
-| Rule Source | Hook Action | Rationale |
+| Rule Source | Guard Action | Rationale |
 |---|---|---|
 | system-rules (baked into image) | block violation | Immutable invariants; cannot be overridden by any config |
 | admin-org-rules (`/data/rules/`) | block violation | Admin-managed policies; teams cannot override |

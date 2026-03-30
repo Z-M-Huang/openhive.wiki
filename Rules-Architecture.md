@@ -32,7 +32,7 @@ The division of responsibility:
 | Layer | Responsibility | Examples |
 |---|---|---|
 | **Rules (markdown)** | Behavior, policy, judgment, procedures | "Escalate incidents within 5 minutes", "Review all PRs before merge", "Use deploy skill for releases" |
-| **Code (TypeScript)** | Invariants, enforcement, I/O | Workspace boundary hooks, secret resolution, channel adapters, Org MCP tool validation |
+| **Code (TypeScript)** | Invariants, enforcement, I/O | Workspace boundary guards (tool-guards.ts), secret resolution, channel adapters, Org MCP tool validation |
 
 Rules are loaded into agent sessions as part of the `systemPrompt`. They are the agent's instructions -- the agent follows them because they are part of its prompt, not because code forces compliance. Code-enforced invariants exist as a safety net for properties that must never be violated regardless of what rules say (e.g., a team cannot access another team's secrets even if a rule tells it to).
 
@@ -111,7 +111,7 @@ Use team-rules for behavior specific to one team that should not affect its sub-
 
 ## Rule Cascade
 
-The Org MCP Server builds the `systemPrompt` at team spawn time by walking the hierarchy from the root to the target team. Rules are concatenated in order, with later rules appearing after earlier ones in the prompt.
+The rule cascade is assembled per-message in `message-handler.ts` via `cascade.ts` by walking the hierarchy from the root to the target team. Rules are concatenated in order, with later rules appearing after earlier ones in the prompt.
 
 ### Loading Order
 
@@ -148,7 +148,7 @@ The cascade above covers what is loaded into `systemPrompt` at spawn. Agents hav
 | Source | What It Provides | When Loaded |
 |---|---|---|
 | `systemPrompt` (cascade) | Core rules from the full hierarchy | Session start |
-| `settingSources: ["project"]` | CLAUDE.md from the team's directory | Session start |
+| Team directory CLAUDE.md | CLAUDE.md from the team's directory (if present) | Session start |
 | Document MCP server | Detailed reference rules, large procedure docs | On demand (RAG) |
 | Direct file reads | One-off rules or situational overrides | As needed |
 
@@ -268,7 +268,7 @@ child teams.
 
 ## Rule Validation
 
-Rule validation runs at **spawn time** -- when the Org MCP builds the `systemPrompt` for a team session. Before concatenating the rule cascade, the Org MCP checks for conflicts.
+Rule validation runs at **message time** -- when `message-handler.ts` assembles the `systemPrompt` for a team session via `cascade.ts`. Before concatenating the rule cascade, the validator checks for conflicts.
 
 **What constitutes a conflict:** Two rules at different cascade levels address the same topic with contradictory directives. For example, a global rule says "never deploy on Fridays" and a team-rule says "deploy any day of the week."
 

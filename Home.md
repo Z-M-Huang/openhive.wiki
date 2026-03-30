@@ -6,7 +6,7 @@ AI agent orchestration platform with a hierarchical team structure. User talks t
 
 OpenHive v3 is a rules-first system. Behavior is defined in markdown rule files. Code handles only what rules cannot: channel I/O, invariant enforcement, and session lifecycle.
 
-- **Minimal TypeScript** — channels, control plane, hooks, triggers (grows with features)
+- **Minimal TypeScript** — channels, control plane, tool guards, triggers (grows with features)
 - **~50-100 rule files** (agent behavior, team policies, skills, escalation)
 - **Vercel AI SDK 6** as the execution platform (multi-provider: Anthropic, OpenAI, etc.)
 

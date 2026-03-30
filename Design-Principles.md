@@ -41,4 +41,4 @@ A container restart loses nothing.
 ## Self-Evolution with Governance
 
 Agents can modify their own skills, rules, and memory -- but only within governance boundaries.
-A PreToolUse hook validates every write against allowed paths and patterns.
+`assertInsideBoundary()` and `assertGovernanceAllowed()` (tool-guards.ts) validate every write against allowed paths and patterns.

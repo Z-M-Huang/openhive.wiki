@@ -111,7 +111,7 @@ Domain validation runs **only** on `browser_navigate`. Other tools (snapshot, sc
 
 ## Audit Logging
 
-Browser tool calls flow through the same PreToolUse/PostToolUse audit hooks as all other org-MCP tools. Tool name, parameters, duration, and result summary are logged. Credential values in tool parameters are scrubbed before logging.
+Browser tool calls flow through the same audit path as all other org-MCP tools. The org-MCP HTTP server (http-server.ts) logs `McpToolCall:start` and `McpToolCall:end` events with tool name, callerId, duration, and outcome. MCP tools assembled into sessions are wrapped with `withAudit()` (tool-audit.ts) for credential scrubbing.
 
 ## Configuration
 

@@ -118,7 +118,7 @@ Each team has exactly two rule directories:
 | Source | What It Provides | When Loaded |
 |---|---|---|
 | `systemPrompt` (concatenated cascade) | Core rules from the full cascade | Session start |
-| `settingSources: ["project"]` | CLAUDE.md from the team's directory | Session start |
+| Team directory CLAUDE.md | CLAUDE.md from the team's directory (if present) | Session start |
 | Document MCP server | Detailed reference rules, historical memory | On demand (RAG) |
 | Direct file reads | Team-specific overrides or one-off rules | As needed during execution |
 
@@ -159,13 +159,13 @@ Subagent definitions are converted into AI SDK `tool()` definitions by `subagent
 When a team is spawned via `spawn_team`, it goes through an automatic bootstrap process:
 
 1. **Scaffolding** — directories are created, config.yaml is written
-2. **Credentials** — if provided, written to `memory/credentials.yaml` (flat key-value YAML)
+2. **Credentials** — if provided, stored in `config.yaml` under the `credentials` section
 3. **Init context** — if provided, written to `memory/init-context.md` (user's full instructions)
 4. **Bootstrap task** — auto-queued at critical priority
 5. **Self-bootstrap** — the team reads its init context and credentials, then creates its own skills, memory, and subagent definitions
 
 The bootstrap task includes instructions for the team to:
-- Read `memory/init-context.md` and `memory/credentials.yaml`
+- Read `memory/init-context.md` and use `get_credential` tool for secrets
 - Create skill files in `skills/` for its core tasks
 - Write `memory/context.md` with its identity and configuration
 - Create `memory/.bootstrapped` as an idempotency marker
@@ -174,7 +174,7 @@ If bootstrap fails, crash recovery resets it to pending for retry.
 
 ### Credentials
 
-Credentials are stored in `config.yaml` under the `credentials` section. The system injects them into the agent's prompt as a read-only `--- Team Credentials ---` section. Teams cannot modify their own credentials — `config.yaml` is write-protected by the governance hook.
+Credentials are stored in `config.yaml` under the `credentials` section. They are **not** injected into the agent's prompt — instead, teams access credentials at runtime via the `get_credential` MCP tool. This ensures secrets never appear in system prompts or logs. Teams cannot modify their own credentials — `config.yaml` is write-protected by the governance guard (`assertGovernanceAllowed()` blocks writes to `own-config`).
 
 ```yaml
 # .run/teams/operations/config.yaml
@@ -287,7 +287,7 @@ Memory files are **automatically injected** into the system prompt at every sess
 
 **Key constraints:**
 
-- Memory is injected by the system into `systemPrompt.append` alongside rules and skills
+- Memory is assembled into the system prompt by `prompt-builder.ts` alongside rules and skills
 - Teams manage their own memory size — no hard cap, but a warning is logged if memory exceeds 12000 chars
 - Credential values are scrubbed from logs by the credential redaction system
 - The `memory/.bootstrapped` marker prevents re-initialization on recovery

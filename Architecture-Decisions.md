@@ -52,19 +52,19 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 ---
 
-### ADR-4: SDK Hooks and Tool Handler Validation for Invariant Enforcement (Defense in Depth)
+### ADR-4: Tool Wrapper Pattern and Governance Guards for Invariant Enforcement (Defense in Depth)
 
-**Status:** Accepted
+**Status:** Accepted (updated — SDK hooks replaced by inline guards + withAudit() wrappers)
 
-**Context:** The system must prevent agents from reading files outside their workspace, logging secrets, or taking actions outside their tool allowlist. An early design relied solely on SDK `PreToolUse` hooks for this.
+**Context:** The system must prevent agents from reading files outside their workspace, logging secrets, or taking actions outside their tool allowlist.
 
-**Decision:** Enforce invariants at two layers: (1) SDK `PreToolUse` hooks that intercept and block prohibited tool calls before execution, and (2) tool handler validation inside the Org MCP and hook functions that re-validates at the point of execution. A post-execution audit log provides the third layer. No single layer is trusted alone.
+**Decision:** Enforce invariants at two layers: (1) inline guards in each tool's `execute()` function (`assertInsideBoundary()`, `assertGovernanceAllowed()`, `assertBashSafe()` from tool-guards.ts) that block prohibited operations before execution, and (2) `withAudit()` wrappers (tool-audit.ts) that log all tool calls with credential scrubbing. No single layer is trusted alone.
 
 **Consequences:**
-- A hook failure or bypass does not automatically mean the invariant is broken — the handler layer catches it.
-- More code to maintain (~200 lines of hook functions).
-- Audit log becomes the authoritative record. Anomalies in audit output are detectable even if a layer is bypassed.
-- Never rely on hooks alone. This is a hard design rule.
+- Guard functions are called directly inside each tool — no separate interception layer that can be bypassed.
+- ~350 lines of guard + audit code (tool-guards.ts: 229 lines, tool-audit.ts: 117 lines).
+- Audit log becomes the authoritative record. Anomalies in audit output are detectable even if a guard is bypassed.
+- Never rely on a single enforcement point. This is a hard design rule.
 
 ---
 
@@ -91,7 +91,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Context:** An earlier design gave all teams access to all SDK tools and restricted behavior through rules alone. GPT-5.4 review flagged this as insufficient: a rule violation could grant a team access to tools it should never have.
 
-**Decision:** Each team's `config.yaml` specifies an explicit `allowed_tools` list. Any tool not on the list is blocked by the Org MCP and hook layer. The default is deny. Teams must explicitly opt in to each tool (e.g., `Bash`, `Write`, MCP tool patterns like `mcp__loggly-mcp__*`).
+**Decision:** Each team's `config.yaml` specifies an explicit `allowed_tools` list. Any tool not on the list is blocked by the Org MCP and tool-guard layer. The default is deny. Teams must explicitly opt in to each tool (e.g., `Bash`, `Write`, MCP tool patterns like `mcp__loggly-mcp__*`).
 
 **Consequences:**
 - Tool access is code-enforced, not rule-enforced. Rules alone cannot grant tool access.
@@ -121,9 +121,9 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Status:** Accepted
 
-**Context:** Structured logs record every tool call, session spawn, and hook execution. Secret values (API keys, tokens, passwords) could appear in log output if passed as arguments or returned in tool results.
+**Context:** Structured logs record every tool call, session spawn, and audit wrapper execution. Secret values (API keys, tokens, passwords) could appear in log output if passed as arguments or returned in tool results.
 
-**Decision:** Credential scrubbing is a non-negotiable hard requirement. All secrets are wrapped in a `SecretString` class whose `toString()` method returns `[REDACTED]`. Hook functions include a `credential-scrubber` that intercepts log output and scrubs known secret patterns before any transport (stdout, file, external). Raw secret values must never appear in any log.
+**Decision:** Credential scrubbing is a non-negotiable hard requirement. All secrets are wrapped in a `SecretString` class whose `toString()` method returns `[REDACTED]`. The `withAudit()` wrapper (tool-audit.ts) and `credential-scrubber.ts` intercept log output and scrub known secret patterns before any transport (stdout, file, external). Credential extraction is centralized via `extractStringCredentials()` in `domain/credential-utils.ts`. Raw secret values must never appear in any log.
 
 **Consequences:**
 - Audit logs are safe to share and ship to external log aggregators.
@@ -187,10 +187,10 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Context:** Isolation between teams could be enforced at the OS level (separate containers, separate processes, mandatory access controls) or at the SDK/application level (scoped `cwd`, `env`, hook-enforced boundaries, deny-by-default tool allowlists).
 
-**Decision:** v3 uses cooperative isolation at the SDK level. Each team session gets a scoped `cwd`, scoped `env` (only its own resolved secrets), scoped MCP servers (only tools it is allowed), and hook-enforced file path boundaries. This is an explicit trust-model choice: teams are expected to operate within their boundaries, and the SDK + hook layer enforces the contract.
+**Decision:** v3 uses cooperative isolation at the SDK level. Each team session gets a scoped `cwd`, scoped `env` (only its own resolved secrets), scoped MCP servers (only tools it is allowed), and guard-enforced file path boundaries. This is an explicit trust-model choice: teams are expected to operate within their boundaries, and the tool guards + audit wrappers enforce the contract.
 
 **Consequences:**
-- A sufficiently motivated or buggy agent that finds an SDK escape path has no OS boundary to stop it. This risk is accepted for v3. The mitigation is defense-in-depth (hooks + tool allowlists + audit) and the assumption that the Claude model is cooperative.
+- A sufficiently motivated or buggy agent that finds an SDK escape path has no OS boundary to stop it. This risk is accepted for v3. The mitigation is defense-in-depth (tool guards + tool allowlists + audit wrappers) and the assumption that the Claude model is cooperative.
 - Single-container deployment is simple and cheap to operate.
 - If the cooperative model proves insufficient in practice, OS-level isolation can be added in a future version without changing the application architecture.
 - This decision must be documented clearly in operational runbooks so operators understand the trust assumptions.
@@ -279,7 +279,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Consequences:**
 - The three tiers have different operational lifecycles: image = redeploy, `/data/` = remount/edit, `.run/` = runtime mutations.
-- Admins control the config volume; teams control their `.run/teams/{name}/` subtree within the hooks-enforced boundary.
+- Admins control the config volume; teams control their `.run/teams/{name}/` subtree within the guard-enforced boundary.
 - There are no per-team `.env` files. API keys live in `/data/config/providers.yaml` (admin-managed), not in `.run/`.
 - A clean recovery is possible by restoring `.run/openhive.db` from `.run/backups/` without touching image or config.
 - Deep hierarchies store all rule files in `.run/`; this volume must be sized appropriately for the org tree depth.
@@ -320,7 +320,7 @@ Configuration files:
 - Agents can use Bash, Read, Write, Edit, Glob, Grep, and all MCP tools without restriction.
 - The Docker container boundary IS the security boundary, not the tool allowlist.
 - Per-team tool restrictions are still possible by setting `allowed_tools` to a specific list in the team's `config.yaml`. This is opt-in, not the default.
-- Governance hooks (workspace boundary, cross-team write blocking) still apply — they prevent agents from writing to other teams' directories regardless of tool permissions.
+- Governance guards (workspace boundary, cross-team write blocking) still apply — they prevent agents from writing to other teams' directories regardless of tool permissions.
 
 ---
 

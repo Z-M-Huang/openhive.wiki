@@ -62,14 +62,15 @@ All team working directories are rooted under `{runDir}/teams/{teamName}/`.
 
 ## Function Signatures
 
-### `buildAiSessionConfig(opts)`
+### `handleMessage(msg, deps, opts?)`
 
 ```typescript
-buildAiSessionConfig(opts: AiSessionConfigInput): AiSessionConfig
-// Returns: { systemPrompt, maxTurns, activeTools, ... }
+handleMessage(msg: ChannelMessage, deps: MessageHandlerDeps, opts?: HandleMessageOpts): Promise<MessageResult>
+// Assembles session config inline: resolves provider, builds rule cascade + skills + memory,
+// assembles tools (built-in + MCP + subagents), runs streamText(), returns result.
 ```
 
-Assembles the full session configuration including rule cascade, skills, memory, active tools list, and provider resolution.
+Session configuration is assembled directly within `message-handler.ts` — there is no separate config builder. The prompt is assembled by `prompt-builder.ts` from the rule cascade, skills, and memory.
 
 ### `resolveProvider(profileName, providers)`
 

@@ -16,15 +16,15 @@ Not all rules are equal. Different rule types have different modification polici
 |---|---|---|
 | `/app/system-rules/*.md` | Nobody (baked into Docker image) | Rebuild image required |
 | `/data/rules/*.md` | Admin only (volume mount) | Admin approval (out-of-band) |
-| `.run/teams/main/org-rules/*.md` | Main agent (with approval) | Governance hook validates |
-| `.run/teams/{name}/org-rules/*.md` | Team orchestrator (with approval) | Governance hook validates; affects all descendants |
-| `.run/teams/{name}/team-rules/*.md` | Team orchestrator (with approval) | Governance hook validates; team-scoped impact |
-| `.run/teams/{name}/skills/*.md` | Team orchestrator (with approval) | Governance hook validates |
-| `.run/teams/{name}/subagents/*.md` | Team orchestrator (with approval) | Governance hook validates |
+| `.run/teams/main/org-rules/*.md` | Main agent | Tool guards allow (own org-rules); audited |
+| `.run/teams/{name}/org-rules/*.md` | Team orchestrator | Tool guards allow (own org-rules); audited; affects all descendants |
+| `.run/teams/{name}/team-rules/*.md` | Team orchestrator | Tool guards allow (own team-rules); audited; team-scoped impact |
+| `.run/teams/{name}/skills/*.md` | Team orchestrator | Tool guards allow (own directory); audited |
+| `.run/teams/{name}/subagents/*.md` | Team orchestrator | Tool guards allow (own directory); audited |
 
-### Governance Hooks
+### Governance Validation Layers
 
-Rule governance is enforced by SDK hooks (~100 lines of TypeScript). When an agent attempts to write to a rule file, the hook:
+Rule governance is enforced by inline tool guards (tool-guards.ts, 229 lines) and audit wrappers (tool-audit.ts, 117 lines). When an agent attempts to write to a rule file, the guard:
 
 1. **Identifies the file type** based on its path (global, org-rule, team-rule, skill, subagent).
 2. **Checks authorization.** Is this agent allowed to modify this type of file?
@@ -80,29 +80,29 @@ Self-evolution begins at team creation. When a team is spawned, it runs a bootst
 - The proposed new content
 - Why the change is needed
 
-**3. Validate.** The governance hook checks:
+**3. Validate.** The tool guard checks:
 - Is this agent authorized to modify this file type?
 - Is the file within this agent's scope?
 - Is the change logged for audit?
 
-For org-rules changes (which affect descendants), the governance hook may require escalation to a parent for approval, depending on configuration.
+Org-rules changes (which affect descendants) are allowed for the team's own org-rules directory. Changes to other teams' directories are blocked by `assertGovernanceAllowed()`.
 
-**4. Apply.** The agent writes the change using the standard Edit tool. The governance hook logs the modification.
+**4. Apply.** The agent writes the change using the standard Edit tool. The `withAudit()` wrapper logs the modification.
 
 **5. Monitor.** After applying, the agent observes whether the change improves outcomes. If results degrade, the agent can revert the change and log what went wrong in its memory.
 
 ### Skill Revisions Follow the Same Flow
 
-Skills evolve through the same detect-propose-validate-apply-monitor cycle. An agent using a skill notices a problem (step fails, output is wrong), proposes a fix to the skill file, and the governance hook validates the modification.
+Skills evolve through the same detect-propose-validate-apply-monitor cycle. An agent using a skill notices a problem (step fails, output is wrong), proposes a fix to the skill file, and the tool guard validates the modification.
 
 Because skills are separate from agent identity, a skill revision benefits all agents that reference it without requiring changes to their subagent definitions.
 
 ### Constraints on Self-Evolution
 
-- Agents cannot bypass governance hooks. The hooks are code-enforced (TypeScript), not rule-enforced.
+- Agents cannot bypass governance guards. The guards are code-enforced (TypeScript inline in each tool's execute()), not rule-enforced.
 - System rules cannot be modified by anyone at runtime (baked into the Docker image). Admin org rules (`/data/rules/`) can only be changed by admins via the volume mount.
 - Self-evolution changes are always logged. The audit trail shows who changed what, when, and why.
-- If an agent's proposed change is rejected by the governance hook, the agent receives an error explaining why. It can escalate to its parent if it believes the change is necessary.
+- If an agent's proposed change is rejected by the governance guard, the agent receives an error explaining why. It can escalate to its parent if it believes the change is necessary.
 
 ---
 
