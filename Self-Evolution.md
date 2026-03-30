@@ -108,7 +108,7 @@ Because skills are separate from agent identity, a skill revision benefits all a
 
 ## SDK Capability Reference Rule
 
-The following is an example of the `sdk-capabilities.md` global rule. Its purpose is to document what the Claude Agent SDK provides out of the box, so agents do not reinvent built-in features or request capabilities they already have.
+The following is an example of the `sdk-capabilities.md` global rule. Its purpose is to document what the session engine provides out of the box, so agents do not reinvent built-in features or request capabilities they already have.
 
 This rule lives at `/app/system-rules/sdk-capabilities.md` (baked into image) and is loaded into every agent's `systemPrompt`.
 

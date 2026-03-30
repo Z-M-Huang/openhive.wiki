@@ -30,7 +30,7 @@ The WebSocket adapter (`/ws`) uses a progressive response protocol with four mes
 Client                          Server
   │                               │
   │──── JSON {message: "..."}────>│
-  │                               │── spawn SDK session
+  │                               │── spawn AI session
   │<──── {type: "ack", ...} ─────│── AI-generated acknowledgment
   │<──── {type: "progress", ...} ─│── (optional) streaming updates
   │<──── {type: "response", ...} ─│── final response
@@ -72,7 +72,7 @@ Each WebSocket connection processes one message at a time. If a second message a
 {"type": "error", "content": "A request is already being processed on this connection. Please wait for the current response to complete."}
 ```
 
-This prevents race conditions in SDK session management. Clients should wait for a `response` or `error` before sending the next message.
+This prevents race conditions in session management. Clients should wait for a `response` or `error` before sending the next message.
 
 ## Channel Router
 
@@ -87,10 +87,14 @@ The `ChannelRouter` sits between adapters and the message handler:
 
 Task completion notifications are routed to the originating channel:
 
-- **With `sourceChannelId`**: notification sent only to that channel via `ChannelRouter.sendResponse`
-- **Without `sourceChannelId`** (null): fallback broadcast to all connected WS sockets and Discord channels
+- **With `sourceChannelId`**: notification sent only to that channel via `ChannelRouter.sendResponse`, with fallback to direct adapter routing for WS/Discord channels
+- **Without `sourceChannelId`** (null): **error** — logged as a bug. Every task must have a `sourceChannelId`. There is no broadcast fallback.
 
-The `sourceChannelId` is carried through the task queue in the `options` JSON field and persisted in a dedicated `source_channel_id` column.
+The `sourceChannelId` is threaded through the entire request chain: WS header `X-Source-Channel` → MCP handler → `scopeQueue()` → task DB `options` JSON → task-consumer → child session. For `query_team` (synchronous), the `sourceChannelId` is forwarded through the `TeamQueryRunner` to the child session.
+
+### Router Resilience
+
+The `ChannelRouter` wraps each `adapter.connect()` call in a try-catch. If one adapter fails to connect (e.g., Discord timeout due to network issues), the router continues starting the remaining adapters. Failed adapters are removed from the active set so `getConnectedCount()` remains accurate. The server continues operating with the available adapters.
 
 ## Discord Adapter
 

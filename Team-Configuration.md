@@ -28,7 +28,7 @@ maxTurns: 50                       # optional, defaults to 50
 
 **Key constraints:**
 
-- `allowed_tools` defines what the team can use. Enforcement is via the SDK's `canUseTool` callback (not `allowedTools`, which only auto-approves). The callback checks each tool call against this list and denies unlisted tools. Glob patterns (e.g., `mcp__loggly-mcp__*`) are supported.
+- `allowed_tools` defines what the team can use. Enforcement is via the AI SDK's `activeTools` array — only tools matching this list are included. Unlisted tools are invisible to the model. Glob patterns (e.g., `mcp__loggly-mcp__*`) are supported.
 - `provider_profile` selects from centrally approved profiles. Teams cannot specify raw API URLs or keys.
 - Scope keywords are stored in the SQLite `scope_keywords` table and serve as routing hints for `list_teams`. Parent agents call `list_teams` to see each child's keywords, description, and status, then make routing decisions based on the full context.
 
@@ -76,7 +76,7 @@ profiles:
     oauth_token_env: "CLAUDE_CODE_OAUTH_TOKEN"
 ```
 
-The Org MCP resolves the selected profile at spawn time and sets the appropriate environment variables (`ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`) on the session. For `oauth` profiles, the token is read from the named environment variable at spawn time.
+The session engine resolves the selected profile at spawn time via the AI SDK provider registry. Each profile's `provider` field determines which SDK provider is used (`@ai-sdk/anthropic` or `@ai-sdk/openai`). For OpenAI-compatible proxies, the `openai` provider uses `.chat()` to target the Chat Completions API.
 
 ---
 
@@ -150,7 +150,7 @@ Agent identity and capabilities are deliberately separated:
 - Skills evolve independently with governance controls
 - The orchestrator (team session) can also invoke skills directly, not only through subagents
 
-Subagent definitions are loaded into the SDK's `agents` option at session creation. They run within the parent session (same `query()` call) — instant, no separate session overhead.
+Subagent definitions are converted into AI SDK `tool()` definitions by `subagent-factory.ts`. Each invocation runs a `generateText()` call with isolated context — the parent sees only the final result.
 
 ---
 
@@ -224,7 +224,7 @@ Browser tools are gated at two levels:
 
 1. **Gate 1 (MCP registration):** Browser tools only appear in org-MCP when the BrowserRelay is available (i.e., @playwright/mcp is installed). Each tool call additionally checks that the calling team has a `browser:` config — teams without it receive `"browser tools not enabled for this team"`.
 
-2. **Gate 2 (allowed_tools):** The SDK's `canUseTool` callback enforces the team's `allowed_tools` list. Even if a team has `browser:` config, browser tool calls are denied unless `allowed_tools` includes them (or uses `*`).
+2. **Gate 2 (allowed_tools):** The AI SDK's `activeTools` array enforces the team's `allowed_tools` list. Even if a team has `browser:` config, browser tools are excluded from the session unless `allowed_tools` includes them (or uses `*`).
 
 ### Domain Allowlist
 
@@ -232,8 +232,8 @@ When `allowed_domains` is specified, `browser_navigate` validates the target URL
 
 - Exact match: `example.com` matches `example.com`
 - Glob match: `*.example.com` matches `sub.example.com` (but not `example.com` itself)
-- No scheme or IP restrictions — all schemes and IPs are allowed
-- If `allowed_domains` is omitted or empty, all URLs are allowed without validation
+- Private/reserved IPs are always blocked (SSRF protection) regardless of allowlist
+- If `allowed_domains` is omitted or empty, all public URLs are allowed
 
 ### BrowserRelay Architecture
 
@@ -261,7 +261,7 @@ The relay is initialized at startup as a background task (non-blocking). It spaw
 
 ## Memory System
 
-Each team has persistent memory stored on disk. Memory survives session restarts because it is filesystem-based, not tied to SDK sessions.
+Each team has persistent memory stored on disk. Memory survives session restarts because it is filesystem-based, not tied to AI SDK sessions.
 
 ### Storage Layout
 

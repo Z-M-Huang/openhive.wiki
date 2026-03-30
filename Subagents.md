@@ -1,6 +1,6 @@
 # Subagent Definitions
 
-Subagents are defined in `subagents/*.md` files. Each file defines a single agent's identity and is loaded into the SDK's `agents` option at session creation. Subagents run within the parent session (same `query()` call) -- they are instant and do not create separate sessions.
+Subagents are defined in `subagents/*.md` files. Each file defines a single agent's identity and is converted into an AI SDK `tool()` definition at session creation. When invoked, each subagent runs a `generateText()` call with isolated context -- the parent session sees only the final result text, not intermediate tool calls.
 
 > This page covers subagent definition files in detail. For the overall rule system, see [[Rules-Architecture]]. For reusable procedures that subagents follow, see [[Skills]].
 
@@ -30,7 +30,7 @@ Each subagent `.md` file follows this structure:
 - Escalates when: {conditions}
 ```
 
-Subagent definitions are loaded by `skill-loader.ts` from `.run/teams/{name}/subagents/` and returned in the `agents` field of `QueryOptions`. The SDK uses these to allow the orchestrator to delegate to named subagents within the same `query()` session.
+Subagent definitions are loaded by `skill-loader.ts` from `.run/teams/{name}/subagents/` and converted into AI SDK `tool()` definitions by `subagent-factory.ts`. Each subagent tool wraps a `generateText()` call, giving the parent session a way to delegate focused subtasks with isolated context.
 
 ## What a Subagent Definition Contains
 

@@ -14,7 +14,7 @@
 
 ## What Is Disposable
 
-- SDK session IDs
+- Session state (AI SDK sessions are ephemeral)
 - In-flight conversation context (rebuilt from memory + rules at re-spawn)
 
 ## Restart Recovery

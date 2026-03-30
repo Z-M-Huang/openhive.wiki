@@ -34,7 +34,7 @@ the org tree through parent-child channels. No shortcuts unless explicitly defin
 
 ## Disposable Sessions, Durable State
 
-Sessions are ephemeral -- each message spawns a fresh Claude Agent SDK `query()` call.
+Sessions are ephemeral -- each message spawns a fresh AI SDK `streamText()` call.
 State persists through files (MEMORY.md, skills, rules) and SQLite (org tree, task queue, triggers).
 A container restart loses nothing.
 

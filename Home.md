@@ -1,6 +1,6 @@
 # OpenHive v3
 
-AI agent orchestration platform with a hierarchical team structure. User talks to an assistant via messaging channels. The assistant manages a tree of autonomous teams — each team is a Claude Agent SDK session with its own rules, skills, and capabilities.
+AI agent orchestration platform with a hierarchical team structure. User talks to an assistant via messaging channels. The assistant manages a tree of autonomous teams — each team is an AI SDK session with its own rules, skills, and capabilities.
 
 ## Architecture
 
@@ -8,7 +8,7 @@ OpenHive v3 is a rules-first system. Behavior is defined in markdown rule files.
 
 - **Minimal TypeScript** — channels, control plane, hooks, triggers (grows with features)
 - **~50-100 rule files** (agent behavior, team policies, skills, escalation)
-- **Claude Agent SDK** as the execution platform
+- **Vercel AI SDK 6** as the execution platform (multi-provider: Anthropic, OpenAI, etc.)
 
 See [[Architecture]] for the full technical reference.
 
@@ -16,7 +16,7 @@ See [[Architecture]] for the full technical reference.
 
 | Concept | Description |
 |---|---|
-| **Team** | An autonomous unit with its own rules, skills, secrets, and directory. Runs as a Claude Agent SDK `query()` session. |
+| **Team** | An autonomous unit with its own rules, skills, secrets, and directory. Runs as an AI SDK `streamText()` session. |
 | **Organization MCP Server** | The control plane. Manages team hierarchy, messaging, escalation, task queues, and routing metadata. |
 | **Rules** | Markdown files that define behavior. Three types: global rules, `org-rules/` (cascade to sub-teams), and `team-rules/` (team-only). |
 | **Skills** | Step-by-step procedures in markdown. Agents follow skills for known tasks. Skills evolve independently. |

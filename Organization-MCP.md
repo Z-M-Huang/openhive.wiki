@@ -23,7 +23,7 @@ The Org MCP Server is the sole authority for team orchestration. It owns the org
 | `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?)` | Update an existing trigger's config, task, or settings | Parent of target only | Validates caller is parent. If trigger is active, handlers are re-registered automatically. |
 | `shutdown_team(name)` | End a child team's session | Parent of target only | Persists pending tasks to SQLite. Removes triggers. Marks team as idle. |
 | **Browser Tools** (require `browser:` config) | | | |
-| `browser_navigate(url)` | Navigate to a URL | Teams with `browser:` config | Gate 1: team must have `browser:` config. Domain allowlist enforced if `allowed_domains` specified. Proxied through BrowserRelay → @playwright/mcp. |
+| `browser_navigate(url)` | Navigate to a URL | Teams with `browser:` config | Gate 1: team must have `browser:` config. SSRF protection blocks private/reserved IPs. Domain allowlist enforced if `allowed_domains` specified. Proxied through BrowserRelay → @playwright/mcp. |
 | `browser_snapshot()` | Take an accessibility snapshot of the current page | Teams with `browser:` config | Returns YAML accessibility tree with element refs. |
 | `browser_screenshot()` | Take a visual screenshot | Teams with `browser:` config | Returns ImageContent (base64 PNG). |
 | `browser_click(element?, ref?)` | Click an element on the page | Teams with `browser:` config | Uses element text or ref from snapshot. |
@@ -174,7 +174,7 @@ sequenceDiagram
     Main->>OrgMCP: spawn_team("marketing-q4", config)
     Note over OrgMCP: config = { description: "Q4 marketing campaign team",<br/>scope_accepts: ["marketing", "campaign", "content"],<br/>allowed_tools: ["Read", "Write", "Edit", "Glob", "Grep", "Bash"],<br/>provider_profile: "default-sonnet" }<br/>Scope keywords stored in SQLite scope_keywords table
     OrgMCP->>OrgMCP: Create .run/teams/marketing-q4/config.yaml + memory/
-    OrgMCP->>MQ4: Spawn query() session
+    OrgMCP->>MQ4: Spawn streamText() session
     OrgMCP->>OrgMCP: Auto-queue bootstrap task (critical priority)
     OrgMCP-->>Main: Team "marketing-q4" created
     Note over MQ4: Bootstrap task runs: team creates skills, memory, configures itself

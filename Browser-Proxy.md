@@ -83,15 +83,29 @@ This means:
 | `browser_go_forward` | Browser history forward | No |
 | `browser_close` | Close the browser tab | No |
 
+## SSRF Protection
+
+The `validateBrowserUrl()` function in `url-validator.ts` enforces a hard security layer that blocks private/reserved addresses **regardless of domain allowlist configuration**:
+
+| Blocked Range | Examples |
+|---|---|
+| Loopback | `127.0.0.1`, `localhost`, `::1` |
+| Link-local | `169.254.x.x` (includes AWS/GCP metadata `169.254.169.254`) |
+| RFC 1918 private | `10.x.x.x`, `172.16-31.x.x`, `192.168.x.x` |
+| RFC 6598 shared | `100.64-127.x.x` |
+| IPv6 private | `fe80::`, `fc00::`, `fd00::` |
+| Null address | `0.0.0.0` |
+
+This validation runs **before** domain allowlist checking and cannot be bypassed. It prevents browser tools from being used for SSRF attacks against internal services, cloud metadata endpoints, or other private network resources.
+
 ## Domain Allowlist
 
-The `validateBrowserUrl()` function checks the URL hostname against the team's `browser.allowed_domains`:
+The `validateBrowserUrl()` function also checks the URL hostname against the team's `browser.allowed_domains`:
 
-- **No allowlist** (omitted or empty): All URLs allowed, no validation
+- **No allowlist** (omitted or empty): All public URLs allowed
 - **Exact match**: `example.com` matches `example.com`
 - **Glob match**: `*.example.com` matches `sub.example.com` but not `example.com` itself
-- **No scheme restrictions**: `http`, `https`, `ftp`, `file` all allowed
-- **No IP restrictions**: Private IPs, localhost, metadata endpoints all allowed (valid internal use cases)
+- **No scheme restrictions**: `http`, `https`, `ftp` all allowed for public hosts
 
 Domain validation runs **only** on `browser_navigate`. Other tools (snapshot, screenshot, click, etc.) operate on the already-navigated page.
 

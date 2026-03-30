@@ -10,13 +10,13 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Context:** Early designs considered spinning up a separate Docker container per team to achieve process-level isolation. This would mirror how some multi-agent systems partition workloads by process boundary.
 
-**Decision:** Run the entire system in a single Docker container. The Claude Agent SDK provides per-session isolation via scoped `cwd`, `env`, hooks, and MCP server configuration. No OS-level container boundary is needed between teams.
+**Decision:** Run the entire system in a single Docker container. The AI SDK session engine provides per-session isolation via scoped `cwd`, tool guards, and MCP server configuration. No OS-level container boundary is needed between teams.
 
 **Consequences:**
 - Simpler deployment: one image, one container, one restart policy.
 - Lower resource overhead: no per-team container lifecycle management.
-- Isolation is cooperative (SDK-level), not enforced by the OS kernel. This is an explicit trust-model trade-off — see ADR-12.
-- A bug that escapes SDK-level isolation has no container boundary to stop it. Mitigated by defense-in-depth hooks and tool allowlists.
+- Isolation is cooperative (tool-guard-level), not enforced by the OS kernel. This is an explicit trust-model trade-off — see ADR-12.
+- A bug that escapes tool-guard isolation has no container boundary to stop it. Mitigated by defense-in-depth guards and tool allowlists.
 
 ---
 
@@ -24,12 +24,12 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Status:** Accepted
 
-**Context:** The Claude Agent SDK provides an `agents` option for defining subagents within a session. An alternative was to use this feature exclusively to represent the full org hierarchy.
+**Context:** The AI SDK supports tool definitions that can wrap `generateText()` calls as subagents. An alternative was to use this feature exclusively to represent the full org hierarchy.
 
-**Decision:** Implement a custom Organization MCP Server (~500 lines) as the control plane for the agent hierarchy. The Org MCP owns session spawning (`spawn_team`), delegation (`delegate_task`), escalation (`escalate`), messaging (`send_message`), status (`get_status`), and shutdown (`shutdown_team`). The SDK `agents` option is used for lightweight subagents within a single team session only.
+**Decision:** Implement a custom Organization MCP Server (~500 lines) as the control plane for the agent hierarchy. The Org MCP owns session spawning (`spawn_team`), delegation (`delegate_task`), escalation (`escalate`), messaging (`send_message`), status (`get_status`), and shutdown (`shutdown_team`). Subagent tool definitions are used for lightweight subagents within a single team session only.
 
 **Consequences:**
-- The Org MCP supports unlimited tree depth. The SDK `agents` option is flat (one session, one level).
+- The Org MCP supports unlimited tree depth. Subagent tools are flat (one session, one level).
 - All cross-team communication is mediated by the Org MCP, enabling audit logging and scope enforcement at a single point.
 - The control plane is explicit code, not implicit SDK behavior. This makes escalation path enforcement, routing, and task queuing deterministic.
 - Adds ~500 lines of code that must be maintained. The trade-off is accepted: this is the system's core invariant enforcer.
@@ -105,7 +105,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Status:** Accepted
 
-**Context:** Several team workflows require scheduled execution (e.g., nightly health checks, periodic log reviews). The Claude Agent SDK provides no built-in scheduling or cron capability.
+**Context:** Several team workflows require scheduled execution (e.g., nightly health checks, periodic log reviews). The AI SDK provides no built-in scheduling or cron capability.
 
 **Decision:** Implement a Trigger Engine (~250 lines) in the bootstrap layer. It supports three trigger types via a formal TypeScript interface: `schedule` (cron), `message`, and `keyword`. Trigger configs are stored in the SQLite `trigger_configs` table and managed via 6 MCP tools (`create_trigger`, `enable_trigger`, `disable_trigger`, `list_triggers`, `test_trigger`, `update_trigger`). At startup, `loadFromStore()` loads all active triggers from SQLite. When a trigger fires, it calls `delegateTask(team, task)` to enqueue in the task queue. SQLite-backed deduplication and per-source rate limiting prevent duplicate task injection. A circuit breaker automatically disables triggers after consecutive failures.
 
@@ -153,15 +153,15 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Status:** Accepted
 
-**Context:** The Claude Agent SDK `query()` sessions are ephemeral by design. Depending on session continuity (e.g., via `resume`) for workflow state creates fragility: a crash loses all in-flight state.
+**Context:** AI SDK `streamText()` sessions are ephemeral by design. Depending on session continuity for workflow state creates fragility: a crash loses all in-flight state.
 
-**Decision:** SDK sessions are explicitly treated as disposable. No workflow state lives only in a session. All durable state — org tree (parent/child relationships), task queues, team status, trigger dedup state, escalation correlation IDs — is persisted to SQLite by the Org MCP. On restart, the org tree is loaded from SQLite, sessions are re-spawned fresh from `config.yaml`, and pending tasks are re-queued from durable state. Memory (context continuity) is on-disk per-team, not in SDK sessions.
+**Decision:** Sessions are explicitly treated as disposable. No workflow state lives only in a session. All durable state — org tree (parent/child relationships), task queues, team status, trigger dedup state, escalation correlation IDs — is persisted to SQLite by the Org MCP. On restart, the org tree is loaded from SQLite, sessions are re-spawned fresh from `config.yaml`, and pending tasks are re-queued from durable state. Memory (context continuity) is on-disk per-team, not in sessions.
 
 **Consequences:**
 - Restarts are clean and deterministic. No partial session state to reconcile.
 - Re-spawning sessions on restart means agents re-read their rules and memory fresh. This is a feature, not a bug.
 - SQLite is a single point of failure. Nightly automated backups are required (see pre-mortem requirement). Key stored separately from data.
-- SDK session IDs are never persisted. If a session dies mid-task, the task is marked failed and re-queued.
+- Session IDs are never persisted. If a session dies mid-task, the task is marked failed and re-queued.
 
 ---
 
@@ -314,7 +314,7 @@ Configuration files:
 
 **Context:** Early designs used deny-by-default tool allowlists (`allowed_tools: [Read, Write, Edit, ...]`) and a `tool-safety.md` rule that told agents "Bash is denied by default." This made sense for a multi-tenant system but is unnecessary when the entire system runs inside a single Docker container that IS the security boundary.
 
-**Decision:** Agents inside the container get full tool access by default. `allowed_tools: ['*']` is a wildcard that means "allow all tools." The `canUseTool` callback recognizes `'*'` as "allow everything" without checking individual tool names. The `tool-safety.md` seed rule was removed.
+**Decision:** Agents inside the container get full tool access by default. `allowed_tools: ['*']` is a wildcard that means "allow all tools." The `activeTools` resolver recognizes `'*'` as "include all tools" without filtering. The `tool-safety.md` seed rule was removed.
 
 **Consequences:**
 - Agents can use Bash, Read, Write, Edit, Glob, Grep, and all MCP tools without restriction.
