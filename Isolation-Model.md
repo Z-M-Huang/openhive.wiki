@@ -8,7 +8,7 @@ This is an explicit design choice: the trust boundary is the container. Within i
 
 | Concern | Mechanism | Enforcement Point |
 |---|---|---|
-| File system boundaries | `cwd` per session | Built-in tool guards (Read/Write/Edit/Glob/Grep) validate paths against team cwd |
+| File system boundaries | `cwd` per session | Built-in tools resolve relative paths against team cwd via `resolve(cwd, file_path)`, then validate with `assertInsideBoundary()` |
 | Secret scoping | Secret refs resolved per team | Provider registry resolves API keys at session start; values wrapped in SecretString[] |
 | Tool access | Deny-by-default via `activeTools` | Only tools matching config.yaml `allowed_tools` are included in `activeTools` array; unlisted tools invisible |
 | MCP server access | Scoped MCP servers per team | Only servers listed in team's config.yaml are connected via `@ai-sdk/mcp` |
@@ -20,7 +20,7 @@ This is an explicit design choice: the trust boundary is the container. Within i
 
 ## Team Directory Paths
 
-Team directories are located at `.run/teams/{name}/` within the container. The `cwd` option passed to each session's built-in tools is set to this path. Path traversal outside this root is blocked by inline tool guards in each file-system tool's `execute()` function.
+Team directories are located at `.run/teams/{name}/` within the container. The `cwd` option passed to each session's built-in tools is set to this path. All file-system tools (Read, Write, Edit) resolve `file_path` against team `cwd` using `resolve(cwd, file_path)` before any I/O — this ensures relative paths resolve against the team workspace, not `process.cwd()`. The resolved path is then checked by `assertInsideBoundary()` to block traversal outside the team root. The exact workspace path is also injected into the system prompt so agents use correct absolute paths.
 
 ## Governance Classifications
 

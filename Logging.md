@@ -61,3 +61,11 @@ All log output is scrubbed before reaching ANY transport. Secret values are inli
 7. **Agent response scrubbing** -- `handleMessage` and `TaskConsumer` scrub team credential values from SDK responses before returning or storing results.
 
 No secret value ever appears in any log transport.
+
+## Interaction Audit Store (Separate from Logging)
+
+In addition to the structured log system above, OpenHive maintains a separate **interaction audit store** in the `channel_interactions` SQLite table. This is not a logger transport — it is written directly via `interactionStore.log()` in `channel-handler-factory.ts` and `task-consumer.ts`.
+
+The interaction store records inbound user messages, outbound agent replies, and async task notifications with channel/team attribution. It has a **24-hour retention policy** enforced by a periodic cleanup interval (`cleanOlderThan()` in `index.ts`). Content snippets are capped at 2000 characters — this is not a full transcript store.
+
+These records are queried at session start to inject recent conversation history into the system prompt, giving agents awareness of prior channel activity.

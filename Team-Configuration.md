@@ -48,7 +48,7 @@ Each team's full directory is scaffolded under `.run/teams/{name}/` when spawned
 └── subagents/         # WHO does things — personality and skill references
 ```
 
-The team directory itself is the agent's `cwd`. `additionalDirectories` is empty (`[]`) — the team operates entirely within its own directory tree.
+The team directory itself is the agent's `cwd`. `additionalDirectories` is empty (`[]`) — the team operates entirely within its own directory tree. The exact workspace path (e.g., `/app/.run/teams/operations/`) is injected into the system prompt so agents know their absolute working directory.
 
 ---
 
@@ -287,7 +287,8 @@ Memory files are **automatically injected** into the system prompt at every sess
 
 **Key constraints:**
 
-- Memory is assembled into the system prompt by `prompt-builder.ts` alongside rules and skills
+- Memory is assembled into the system prompt by `prompt-builder.ts` alongside rules, skills, and recent conversation history
+- Recent channel interactions (last 10 messages) are also injected into the prompt — this is channel-scoped and descendant-aware (each team sees its own and its descendants' interactions)
 - Teams manage their own memory size — no hard cap, but a warning is logged if memory exceeds 12000 chars
 - Credential values are scrubbed from logs by the credential redaction system
 - The `memory/.bootstrapped` marker prevents re-initialization on recovery

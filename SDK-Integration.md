@@ -70,7 +70,7 @@ handleMessage(msg: ChannelMessage, deps: MessageHandlerDeps, opts?: HandleMessag
 // assembles tools (built-in + MCP + subagents), runs streamText(), returns result.
 ```
 
-Session configuration is assembled directly within `message-handler.ts` — there is no separate config builder. The prompt is assembled by `prompt-builder.ts` from the rule cascade, skills, and memory.
+Session configuration is assembled directly within `message-handler.ts` — there is no separate config builder. The prompt is assembled by `prompt-builder.ts` from core instructions (including workspace path), tool availability, credentials, HTTP rules, rule cascade, skills, memory, and recent conversation history.
 
 ### `resolveProvider(profileName, providers)`
 
@@ -135,6 +135,20 @@ Rules are assembled from most general to most specific, then set as the `system`
 Each level has a labelled section header in the assembled string. Later sections take precedence in conflict resolution.
 
 After the rule cascade, skill content from `skills/*.md` is appended under a `--- Skills ---` header, and memory content from `memory/MEMORY.md` is appended under a `--- Memory ---` header.
+
+### Workspace Path Injection
+
+The system prompt includes the team's absolute workspace path (e.g., `/app/.run/teams/ops-team/`). This tells agents exactly where their files live, preventing them from guessing incorrect paths like `/workspace/`. The `cwd` value from `context-builder.ts` is passed to `buildCoreInstructions()` in `prompt-builder.ts`.
+
+### Conversation Context Injection
+
+Recent channel interactions are injected into the system prompt after memory. `message-handler.ts` uses BFS over `orgTree.getChildren()` to collect the team's ID and all descendant team IDs, then queries `InteractionStore.getRecentByChannel(channelId, teamIds, 10)` for the last 10 interactions on the originating channel. `buildConversationHistorySection()` in `prompt-builder.ts` formats these as timestamped entries showing who said what. This gives agents awareness of prior conversation on the same channel.
+
+Interactions are stored in the `channel_interactions` SQLite table with 24-hour retention. Only inbound messages, final outbound replies, and async task notifications are logged — intermediate frames (ack/progress) are not.
+
+### Tool Path Resolution
+
+Built-in file tools (Read, Write, Edit) resolve `file_path` against the team's `cwd` using `resolve(cwd, file_path)` before any I/O operation. This ensures relative paths resolve against the team workspace directory, not `process.cwd()`. The resolved path is then validated by `assertInsideBoundary()` and `assertGovernanceAllowed()`.
 
 ## Subagents
 

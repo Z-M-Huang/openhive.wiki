@@ -118,3 +118,17 @@ discord:
 ## CLI Adapter
 
 The CLI adapter reads from stdin and writes to stdout. It uses a fixed channel ID of `cli` and is enabled when no other adapters are configured (or via config).
+
+## Interaction Logging
+
+All adapters contribute to the `channel_interactions` SQLite table via `InteractionStore`. Three types of events are logged:
+
+| Event | Logged By | Fields |
+|---|---|---|
+| Inbound user message | `channel-handler-factory.ts` | direction=`inbound`, channelId, userId, contentSnippet (2000 char cap) |
+| Outbound main-agent reply | `channel-handler-factory.ts` | direction=`outbound`, channelId, teamId=`main`, contentSnippet |
+| Async task notification | `task-consumer.ts` | direction=`outbound`, channelId (from sourceChannelId), teamId (child team), contentSnippet |
+
+Intermediate WS frames (ack, progress) are **not** logged — only the final response.
+
+Interactions are retained for 24 hours and cleaned up by a periodic interval in `index.ts`. They feed back into agent context via `buildConversationHistorySection()` in the system prompt, giving agents awareness of prior channel conversation.
