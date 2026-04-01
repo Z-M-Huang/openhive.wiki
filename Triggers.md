@@ -105,7 +105,7 @@ The engine uses a `Map<string, TeamHandlerSet>` keyed by team name. This enables
 - **`getTeamTriggerCount(team)`** — count triggers for a specific team
 - **Team isolation** — removing one team's triggers does not affect another
 
-On `shutdown_team`, triggers for that team are automatically removed.
+On `shutdown_team`, triggers for that team are automatically removed — both the in-memory handlers (via `removeTeamTriggers`) and the persistent `trigger_configs` rows in SQLite (via `triggerConfigStore.removeByTeam`).
 
 ## Circuit Breaker
 

@@ -6,11 +6,25 @@
 |---|---|---|
 | Org tree (parent-child relationships) | SQLite `org_tree` | Rebuild hierarchy on restart |
 | Task queues (status, priority, correlation IDs) | SQLite `task_queue` | Resume pending work |
-| Team status (active/idle/shutdown) | SQLite `team_status` | Know which teams to re-spawn |
+| Team status (active/idle/shutdown) | SQLite `team_status` | Know which teams to re-spawn. Cleaned up on `shutdown_team`. |
 | Trigger dedup state (event IDs, TTLs) | SQLite `trigger_dedup` | Prevent duplicate processing |
 | Trigger configurations (state, circuit breaker) | SQLite `trigger_configs` | Restore active triggers on restart |
 | Escalation correlation IDs | SQLite `escalation_correlations` | Track cross-team workflows |
 | Channel interactions (message log) | SQLite `channel_interactions` | Audit trail of channel I/O. Stores direction, channelId, userId/teamId, contentSnippet (2000 char cap), contentLength, createdAt. 24-hour retention enforced by periodic cleanup via `cleanOlderThan()`. |
+
+## What Is Removed on `shutdown_team`
+
+When a team is shut down, **all** its team-scoped data is permanently deleted:
+- `org_tree`, `scope_keywords`, `team_status` rows
+- `trigger_configs` rows (and in-memory trigger handlers)
+- `task_queue` rows (pending, running, and completed)
+- `escalation_correlations` rows (both source and target directions)
+- `channel_interactions` rows
+- `.run/teams/{name}/` directory (config, memory, skills, rules)
+
+System-global tables (`trigger_dedup`, `log_entries`) are **not** affected by team shutdown.
+
+With `cascade: true`, all descendant teams are cleaned depth-first before the parent.
 
 ## What Is Disposable
 

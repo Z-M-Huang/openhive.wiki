@@ -21,7 +21,7 @@ The Org MCP Server is the sole authority for team orchestration. It owns the org
 | `test_trigger(team, name, max_turns?)` | Fire a trigger once for testing | Parent of target only | Enqueues task without changing trigger state. Supports `max_turns` override. |
 | `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team | Parent of target only | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
 | `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?, notify_policy?)` | Update an existing trigger's config, task, or settings. `notify_policy`: `always`, `on_error`, or `never`. | Parent of target only | Validates caller is parent. If trigger is active, handlers are re-registered automatically. |
-| `shutdown_team(name)` | End a child team's session | Parent of target only | Persists pending tasks to SQLite. Removes triggers. Marks team as idle. |
+| `shutdown_team(name, cascade?)` | End a child team's session and clean up all team data | Parent of target only | Terminates session. Deletes all team-scoped DB rows (org_tree, scope_keywords, trigger_configs, task_queue, escalation_correlations, channel_interactions, team_status). Removes `.run/teams/{name}/` directory. With `cascade: true`, recursively shuts down all descendants depth-first. |
 | **Browser Tools** (require `browser:` config) | | | |
 | `browser_navigate(url)` | Navigate to a URL | Teams with `browser:` config | Gate 1: team must have `browser:` config. SSRF protection blocks private/reserved IPs. Domain allowlist enforced if `allowed_domains` specified. Proxied through BrowserRelay → @playwright/mcp. |
 | `browser_snapshot()` | Take an accessibility snapshot of the current page | Teams with `browser:` config | Returns YAML accessibility tree with element refs. |
@@ -187,7 +187,7 @@ sequenceDiagram
     Note over Main: Campaign ends
     User->>Main: "Q4 campaign is over, shut down the marketing team"
     Main->>OrgMCP: shutdown_team("marketing-q4")
-    OrgMCP->>OrgMCP: Persist pending tasks, archive memory
+    OrgMCP->>OrgMCP: Terminate session, delete all team data
     OrgMCP-->>Main: Team "marketing-q4" shut down
 ```
 
@@ -198,5 +198,6 @@ Key points:
 - The new team's scope keywords (stored in SQLite) serve as routing hints visible via `list_teams`.
 - All teams automatically get `org` in their `mcp_servers` list, ensuring they can escalate, delegate, and communicate.
 - The bootstrap task triggers the team to create its own skills, memory, and configure itself based on the init context.
-- When the initiative ends, `shutdown_team` persists any pending work and archives the team's memory for future reference.
-- The team's config.yaml and memory remain on disk after shutdown. The team can be re-spawned later if needed.
+- When the initiative ends, `shutdown_team` fully removes the team: terminates the session, deletes all team-scoped DB rows (org_tree, scope_keywords, trigger_configs, task_queue, escalation_correlations, channel_interactions, team_status), and removes the `.run/teams/{name}/` directory.
+- With `cascade: true`, all descendant teams are shut down depth-first before the parent is removed.
+- Shutdown is a **destructive, permanent operation**. The team cannot be re-spawned after shutdown — it must be created fresh via `spawn_team`.
