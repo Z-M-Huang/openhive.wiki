@@ -16,12 +16,12 @@ Triggers are created and managed via 6 MCP tools in the Organization MCP Server.
 
 | Tool | Purpose | Who Can Call |
 |---|---|---|
-| `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?, notify_policy?)` | Create a new trigger in `pending` state | Parent of target team |
+| `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?)` | Create a new trigger in `pending` state | Parent of target team |
 | `enable_trigger(team, name)` | Activate a pending or disabled trigger and register its handler | Parent of target team |
 | `disable_trigger(team, name)` | Deactivate a trigger and unregister its handler | Parent of target team |
 | `list_triggers(team)` | List all triggers and their states for a team | Parent of target team |
 | `test_trigger(team, name, max_turns?)` | Fire a trigger once for testing without changing its state | Parent of target team |
-| `update_trigger(team, name, config?, task?, max_turns?, failure_threshold?, notify_policy?)` | Update trigger config, task, or settings without recreating | Parent of target team |
+| `update_trigger(team, name, config?, task?, max_turns?, failure_threshold?)` | Update trigger config, task, or settings without recreating | Parent of target team |
 
 ### Trigger State Machine
 
@@ -49,7 +49,7 @@ create_trigger       enable_trigger
 
 ### Updating Active Triggers
 
-Use `update_trigger` to modify a trigger's config (e.g., cron expression), task text, `max_turns`, `failure_threshold`, or `notify_policy` without disabling and recreating it.
+Use `update_trigger` to modify a trigger's config (e.g., cron expression), task text, `max_turns`, or `failure_threshold` without disabling and recreating it.
 
 - If the trigger is **active**, handlers are atomically re-registered via `replaceTeamTriggers`
 - If the trigger is **pending** or **disabled**, the update is stored and takes effect on next `enable_trigger`
@@ -71,7 +71,6 @@ Triggers are persisted in the SQLite `trigger_configs` table:
 | `state` | TEXT | `pending`, `active`, or `disabled` |
 | `max_turns` | INTEGER | Max SDK turns for the triggered task (default: 100) |
 | `failure_threshold` | INTEGER | Consecutive failures before circuit breaker trips (default: 3) |
-| `notify_policy` | TEXT | `always` (default), `on_error`, or `never` — controls post-task notification behavior |
 | `consecutive_failures` | INTEGER | Current failure count |
 | `disabled_reason` | TEXT | Why the trigger was disabled (if applicable) |
 | `created_at` | TEXT | ISO timestamp |
@@ -127,14 +126,13 @@ When a trigger fires, the originating channel ID is threaded through to the task
 - **Schedule triggers**: no originating channel; notification routing depends on how the trigger was enabled
 - **Tasks without a source channel**: logged as an error — every task should have a `sourceChannelId`
 
-### Notification Policy (`notify_policy`)
+### LLM-Based Notification Decisions
 
-Each trigger has a `notify_policy` that controls whether the task result is sent to the originating channel:
+When a triggered task completes, the LLM decides whether to notify the originating channel. The task prompt includes a notification instruction asking the agent to evaluate whether the result is worth reporting. The agent includes a JSON block in its response:
 
-| Policy | Behavior |
-|---|---|
-| `always` (default) | Always send the task result to the channel |
-| `on_error` | Only send if the task failed |
-| `never` | Never send — the result is stored in the task queue but not pushed to any channel |
+- `{"notify": true}` — the result is sent to the channel
+- `{"notify": false}` — the result is stored in the task queue but not pushed to any channel
 
-The policy is **snapshotted into the task's options JSON at enqueue time** (in `bootstrap-helpers.ts`). This means changing the policy after a task is enqueued does not affect already-queued tasks. `TaskConsumer` reads `notify_policy` from the task options and gates the notification call accordingly.
+**Fail-safe:** If the LLM response does not contain a valid `{"notify": ...}` JSON block, the system defaults to delivering the notification. This ensures that malformed or unexpected responses never silently suppress important results.
+
+The JSON block is **extracted and stripped** from the stored result text, so channel notifications and the task queue contain only the substantive content.
