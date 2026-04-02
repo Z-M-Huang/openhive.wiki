@@ -2,7 +2,7 @@
 
 ## Session Engine
 
-OpenHive uses the Vercel AI SDK 6 (`ai@^6`) as its session engine. Each team session is powered by `streamText()` with tool-loop support, MCP client connectivity, and per-step callbacks.
+OpenHive uses the Vercel AI SDK 6 (`ai@^6`) as its session engine. Each team session is powered by `streamText()` with tool-loop support, inline tool definitions, and per-step callbacks.
 
 ```typescript
 const result = await streamText({
@@ -10,7 +10,7 @@ const result = await streamText({
   system: buildRuleCascade(teamName, ancestors, runDir, dataDir, systemRulesDir)
            + "\n" + loadSkillsContent(runDir, teamName),  // skills/*.md appended
   messages: [{ role: 'user', content: task }],
-  tools: { ...builtinTools, ...mcpTools, ...subagentTools },
+  tools: { ...builtinTools, ...orgTools, ...triggerTools, ...browserTools, ...webFetchTool, ...subagentTools, ...externalMcpTools },
   activeTools: resolveActiveTools(allToolNames, teamConfig.allowed_tools),
   maxSteps: teamConfig.maxTurns || 50,
   onStepFinish({ stepType, text, toolCalls }) {
@@ -26,7 +26,10 @@ const result = await streamText({
 | `streamText()` | AI SDK 6 streaming text generation with automatic tool loop |
 | `activeTools` | Deny-by-default enforcement. Only tools matching `config.yaml` `allowed_tools` are active. Replaces the old `canUseTool` callback. |
 | Built-in tools | Read, Write, Edit, Glob, Grep, Bash — defined via `tool()` with inline guards (workspace boundary, governance, credential write protection, audit logging) |
-| MCP tools | Discovered via `createMCPClient()` from `@ai-sdk/mcp`. org-MCP tools (spawn_team, delegate_task, etc.) are loaded dynamically. |
+| Org tools | `buildOrgTools(ctx)` — 10 organization tools (spawn_team, delegate_task, etc.) defined inline via `tool()`. See [[Organization-Tools#Tool Categories]]. |
+| Trigger tools | `buildTriggerTools(ctx)` — 6 trigger management tools defined inline. See [[Triggers#Trigger Management Tools]]. |
+| Browser tools | `buildBrowserTools(ctx)` — 8 browser automation tools calling BrowserRelay directly. Conditionally included when `@playwright/mcp` is available. |
+| Web fetch tool | `buildWebFetchTool(ctx)` — lightweight HTTP GET/POST without Playwright. Reuses SSRF guards. See [[Browser-Proxy#Web Fetch Tool]]. |
 | Subagent tools | Created via AI SDK `tool()` wrapping `generateText()`. Each subagent runs with isolated context. |
 | `maxSteps` | Replaces `maxTurns`. Controls the maximum number of tool-use steps before the session completes. |
 
@@ -67,7 +70,7 @@ All team working directories are rooted under `{runDir}/teams/{teamName}/`.
 ```typescript
 handleMessage(msg: ChannelMessage, deps: MessageHandlerDeps, opts?: HandleMessageOpts): Promise<MessageResult>
 // Assembles session config inline: resolves provider, builds rule cascade + skills + memory,
-// assembles tools (built-in + MCP + subagents), runs streamText(), returns result.
+// assembles tools (built-in + org + trigger + browser + web-fetch + credential + subagent + external MCP), runs streamText(), returns result.
 ```
 
 Session configuration is assembled directly within `message-handler.ts` — there is no separate config builder. The prompt is assembled by `prompt-builder.ts` from core instructions (including workspace path), tool availability, credentials, HTTP rules, rule cascade, skills, memory, and recent conversation history.
@@ -88,7 +91,7 @@ assembleTools(teamConfig, teamName, deps, registry, profileName, modelId, ctx,
               providerSecrets, credValues, sourceChannelId?): Promise<ToolSet>
 ```
 
-Builds the complete tool set: built-in tools (with guards and audit wrappers), MCP tools from org-MCP, and subagent tools.
+Builds the complete tool set: built-in tools (with guards and audit wrappers), org tools, trigger tools, browser tools, web-fetch tool, credential tools, subagent tools, and external MCP tools.
 
 ## Built-in Tools
 
@@ -105,34 +108,24 @@ Six built-in tools replace the Claude Agent SDK's preset tools. Each is defined 
 
 All tools are wrapped with `withAudit()` for structured logging with credential scrubbing.
 
-## MCP Bridge
+## Inline Tool Assembly
 
-Org-MCP tools are discovered via `@ai-sdk/mcp`:
+Organization, trigger, browser, and web-fetch tools are defined as inline AI SDK `tool()` definitions — no HTTP transport or MCP bridge. Each builder function receives an `OrgToolContext` constructed from session dependencies (see [[Organization-Tools#OrgToolContext]]):
 
 ```typescript
-import { createMCPClient } from '@ai-sdk/mcp';
-
-const orgMcp = await createMCPClient({
-  transport: { type: 'http', url: `http://localhost:${orgMcpPort}/mcp` },
-});
-const mcpTools = await orgMcp.tools();
+const orgTools    = buildOrgTools(ctx);       // 10 org tools (spawn_team, delegate_task, ...)
+const trigTools   = buildTriggerTools(ctx);    // 6 trigger tools (create_trigger, ...)
+const brTools     = buildBrowserTools(ctx);    // 8 browser tools (conditional on @playwright/mcp)
+const fetchTool   = buildWebFetchTool(ctx);    // 1 web fetch tool with SSRF guards
 ```
 
-MCP tools are decorated with audit wrappers and credential scrubbing before being passed to `streamText()`.
+All tool definitions are wrapped with `withAudit()` for structured logging and credential scrubbing. Within each partition (org, trigger, browser), tools are sorted alphabetically by key for prompt cache stability — deterministic key order means the tools block in the system prompt hashes identically across sessions.
+
+`resolveActiveTools()` is extracted as a standalone utility. It takes the full set of tool names and the team's `allowed_tools` config, returning only the tools that match (supports exact names, `'*'` wildcard, and glob patterns).
 
 ## Rule Cascade (4 Levels)
 
-Rules are assembled from most general to most specific, then set as the `system` prompt:
-
-```
-1. System rules       {systemRulesDir}/*.md           — baked into image, immutable
-2. Admin org rules    {dataDir}/rules/*.md             — operator-managed, shared across all teams
-3. Ancestor org-rules {runDir}/teams/{ancestor}/org-rules/*.md  — root → parent chain
-   + Team org-rules   {runDir}/teams/{teamName}/org-rules/*.md
-4. Team-only rules    {runDir}/teams/{teamName}/team-rules/*.md — override everything above
-```
-
-Each level has a labelled section header in the assembled string. Later sections take precedence in conflict resolution.
+Rules are assembled from most general to most specific, then set as the `system` prompt. For the full loading order, cascade examples, and rule file format, see [[Rules-Architecture#Rule Cascade]].
 
 After the rule cascade, skill content from `skills/*.md` is appended under a `--- Skills ---` header, and memory content from `memory/MEMORY.md` is appended under a `--- Memory ---` header.
 
@@ -149,6 +142,21 @@ Interactions are stored in the `channel_interactions` SQLite table with 24-hour 
 ### Tool Path Resolution
 
 Built-in file tools (Read, Write, Edit) resolve `file_path` against the team's `cwd` using `resolve(cwd, file_path)` before any I/O operation. This ensures relative paths resolve against the team workspace directory, not `process.cwd()`. The resolved path is then validated by `assertInsideBoundary()` and `assertGovernanceAllowed()`.
+
+### Prompt Cache Boundary
+
+The system prompt is split into a **static prefix** and a **dynamic suffix** to maximize prompt cache hit rates (see ADR-23 in [[Architecture-Decisions]]).
+
+| Segment | Contents | Cache behavior |
+|---|---|---|
+| Static prefix | System rules + admin org-rules + ancestor org-rules + team org-rules + team-only rules + skills | Identical across requests for the same team. Marked with a cache-control breakpoint so the provider can cache this prefix. |
+| Dynamic suffix | Memory (`MEMORY.md`) + conversation history + per-request context | Changes every request. Appended after the cache boundary. |
+
+The rule cascade, skill content, and tool definitions are deterministic for a given team configuration — they only change when files on disk change. By placing them in the static prefix, subsequent requests reuse cached KV computations for the entire rules + tools block.
+
+Tool definitions are sorted alphabetically by key within each partition (org, trigger, browser) to ensure the serialized tool block is identical across sessions, further improving cache stability.
+
+For the user-facing explanation of prompt caching, see [[Rules-Architecture#Prompt Cache Boundary]].
 
 ## Subagents
 
@@ -185,23 +193,4 @@ Sessions are disposable. No attempt is made to resume or persist AI SDK sessions
 
 ---
 
-## Scenario 3: On-Demand Team Spawning
-
-Work arrives for a team that does not yet have an active session.
-
-```mermaid
-sequenceDiagram
-    participant Main as Main Agent
-    participant OrgMCP as Org MCP Server
-    participant SQLite as SQLite
-    participant QA as QA Team (new session)
-
-    Main->>OrgMCP: delegate_task("qa", "Run integration tests")
-    Note over OrgMCP: No active session for "qa"
-    OrgMCP->>SQLite: Enqueue task with sourceChannelId
-    Note over SQLite: TaskConsumer picks up task
-    SQLite->>QA: spawn streamText() session
-    QA->>QA: Execute (loads memory, runs tests)
-    QA-->>Main: "Integration tests passed"
-    Note over QA: Session ends after task completion
-```
+For the on-demand spawning flow, see [[Scenarios]].

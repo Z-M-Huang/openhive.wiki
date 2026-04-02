@@ -140,16 +140,16 @@ benefit from a specialized perspective.
 To invoke a subagent, describe the task and specify which agent should handle it.
 The SDK routes it automatically based on the agents configured for your session.
 
-## MCP Servers
+## Tools
 
-Your session has access to specific MCP servers listed in your team config.
-Each MCP server provides additional tools. You can discover available tools
-by examining your tool list at the start of a session.
+Your session has access to organization tools, trigger tools, browser tools,
+and any external MCP servers listed in your team config. You can discover
+available tools by examining your tool list at the start of a session.
 
 Do NOT attempt to:
-- Start or stop MCP servers yourself
-- Connect to MCP servers not in your config
-- Access tools from MCP servers assigned to other teams
+- Access tools not in your `allowed_tools` config
+- Connect to servers or services not authorized for your team
+- Use tools assigned to other teams
 
 ## File System
 
@@ -164,7 +164,7 @@ Key directories:
 
 ## Session Lifecycle
 
-Your session is managed by the Organization MCP Server. You do not need to
+Your session is managed by the organization tools. You do not need to
 manage your own lifecycle. Specifically:
 
 - You are spawned when work arrives for your team
@@ -174,12 +174,12 @@ manage your own lifecycle. Specifically:
 
 Do NOT attempt to:
 - Prevent your own shutdown
-- Spawn other team sessions directly (use delegate_task through Org MCP)
+- Spawn other team sessions directly (use delegate_task tool)
 - Persist state in memory variables (use files -- your session is disposable)
 
 ## Communication
 
-Use these Org MCP tools for communication:
+Use these organization tools for communication:
 - delegate_task: Send work to a child team
 - escalate: Send an issue to your parent
 - send_message: Direct message to parent or child

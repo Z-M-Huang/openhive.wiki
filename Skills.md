@@ -13,7 +13,7 @@ Skills are modular, reusable procedures. They define HOW to perform specific tas
 | Defines | WHO -- identity, personality, perspective | HOW -- step-by-step procedure |
 | Contains | Role description, skill references, behavioral traits | Ordered steps, tool usage patterns, decision criteria |
 | Reusability | One file per agent | One skill usable by many agents |
-| Loaded by | SDK `agents` option at session creation | Referenced in subagent definitions; loaded into prompt or via Document MCP |
+| Loaded by | Converted to AI SDK `tool()` definition at session creation | Loaded into the system prompt at session start via `skill-loader.ts` |
 
 ## Skill File Layout
 

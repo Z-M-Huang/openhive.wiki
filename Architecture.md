@@ -1,6 +1,6 @@
-# OpenHive v3 Architecture
+# OpenHive v4 Architecture
 
-OpenHive v3 is a rules-first agentic system. Behavior lives in markdown rules; infrastructure is minimal TypeScript built on the Vercel AI SDK 6 (`ai@^6`). A custom Organization MCP Server acts as the control plane, managing a uniform recursive hierarchy of agent teams running as `streamText()` sessions inside a single Docker container.
+OpenHive v4 is a rules-first agentic system. Behavior lives in markdown rules; infrastructure is minimal TypeScript built on the Vercel AI SDK 6 (`ai@^6`). Inline AI SDK organization tools act as the control plane, managing a uniform recursive hierarchy of agent teams running as `streamText()` sessions inside a single Docker container.
 
 **Core principle:** If behavior can be expressed as a rule, it is a rule -- not code.
 
@@ -10,7 +10,7 @@ OpenHive v3 is a rules-first agentic system. Behavior lives in markdown rules; i
 
 - [Architecture Overview](#architecture-overview)
 - [Uniform Recursive Design](#uniform-recursive-design)
-- [[Organization-MCP]] -- Control plane: org tree, tools, routing metadata (list_teams), task queue, escalation scenarios
+- [[Organization-Tools]] -- Control plane: org tree, tools, routing metadata (list_teams), task queue, escalation scenarios
 - [[Team-Configuration]] -- config.yaml, secrets, provider profiles, rule cascade, skills/subagents, memory
 - [[SDK-Integration]] -- Session spawning, SDK options, on-demand team spawning
 - [[Isolation-Model]] -- Cooperative isolation, mechanisms, defense in depth
@@ -34,7 +34,7 @@ graph TB
         subgraph process["Main Process (TypeScript)"]
             bootstrap["Bootstrap"]
             channels["Channel Adapters<br/>WebSocket / Discord / CLI"]
-            orgmcp["Organization MCP Server<br/>(Control Plane)"]
+            orgtools["Organization Tools (Inline)<br/>(Control Plane)"]
             hooks["Tool Guards + withAudit() Wrappers"]
             triggers["Trigger Engine"]
             sqlite["SQLite State Store"]
@@ -50,18 +50,18 @@ graph TB
             fe["Frontend Session<br/>cwd: .run/teams/frontend<br/>MCP: org"]
         end
 
-        bootstrap --> orgmcp
+        bootstrap --> orgtools
         bootstrap --> channels
         bootstrap --> triggers
         bootstrap --> hooks
 
         channels --> main
-        orgmcp --> main
-        orgmcp --> eng
-        orgmcp --> ops
-        orgmcp --> fe
-        triggers --> orgmcp
-        orgmcp --> sqlite
+        orgtools --> main
+        orgtools --> eng
+        orgtools --> ops
+        orgtools --> fe
+        triggers --> orgtools
+        orgtools --> sqlite
 
         main -->|"spawn_team / delegate_task"| eng
         main -->|"spawn_team / delegate_task"| ops
@@ -78,25 +78,25 @@ graph TB
 Key points:
 
 - **Single container** -- all teams run as AI SDK `streamText()` sessions in one process. No Docker-per-team.
-- **Organization MCP Server** -- the control plane. Manages hierarchy, messaging, escalation, task queues, routing metadata (list_teams).
+- **Inline organization tools** -- the control plane. Manages hierarchy, messaging, escalation, task queues, routing metadata (list_teams). Defined as AI SDK `tool()` calls, no HTTP transport.
 - **Channel adapters** -- the only component unique to the main agent. Everything else is uniform.
-- **Trigger Engine** -- fires tasks into teams via the Org MCP on schedule, message, or keyword events.
+- **Trigger Engine** -- fires tasks into the task queue on schedule, message, or keyword events.
 - **SQLite** -- durable workflow state (task queues, org tree, dedup). Sessions are disposable.
 
 ---
 
 ## Uniform Recursive Design
 
-Every team node in the hierarchy is structurally identical: a `streamText()` session with Org MCP tools. The main agent differs from child teams in exactly one way -- it has channel adapters (WebSocket, Discord, CLI) attached.
+Every team node in the hierarchy is structurally identical: a `streamText()` session with inline organization tools. The main agent differs from child teams in exactly one way -- it has channel adapters (WebSocket, Discord, CLI) attached.
 
 ```mermaid
 graph TD
-    main["Main Agent<br/>org-mcp + channel-mcp"]
-    teamA["Team A<br/>org-mcp"]
-    teamB["Team B<br/>org-mcp"]
-    ops["Operations<br/>org-mcp + loggly-mcp"]
-    fe["Frontend<br/>org-mcp"]
-    be["Backend<br/>org-mcp + db-mcp"]
+    main["Main Agent<br/>org-tools + channel adapters"]
+    teamA["Team A<br/>org-tools"]
+    teamB["Team B<br/>org-tools"]
+    ops["Operations<br/>org-tools + loggly-mcp"]
+    fe["Frontend<br/>org-tools"]
+    be["Backend<br/>org-tools + db-mcp"]
 
     main --> teamA
     main --> teamB
@@ -219,16 +219,22 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | Component | ~Lines | Purpose |
 |---|---|---|
 | Channel adapters (WebSocket, Discord, CLI) | ~500 | Receive messages, progressive response protocol, notification routing |
-| Organization MCP Server (registry + 14 tools) | ~700 | Org tree, messaging, escalation, routing metadata (list_teams), priority queue, trigger management (create/enable/disable/list/test_trigger), credential retrieval |
+| `sessions/tools/org-tools.ts` | ~350 | 10 org tools as inline AI SDK `tool()` definitions (spawn_team, delegate_task, escalate, etc.) |
+| `sessions/tools/trigger-tools.ts` | ~180 | 6 trigger tools as inline `tool()` definitions |
+| `sessions/tools/browser-tools.ts` | ~200 | 8 browser tools calling BrowserRelay directly |
+| `sessions/tools/web-fetch-tool.ts` | ~80 | Lightweight HTTP fetch with SSRF guards |
+| `sessions/tools/guards.ts` | ~60 | Shared guard functions (assertCallerIsParent, assertBrowserEnabled) |
 | Trigger Engine | ~250 | Schedule/message/keyword handlers + dedup + rate limiting + circuit breaker |
 | Built-in tool guards + audit | ~300 | Workspace boundary enforcement, governance, credential write protection, audit logging (inline in tool definitions) |
-| Entry point (`entrypoint.ts` + `index.ts` + `bootstrap-helpers.ts`) | ~300 | Process setup, wire MCP servers, triggers, health checks, start main agent |
+| Entry point (`entrypoint.ts` + `index.ts` + `bootstrap-helpers.ts`) | ~300 | Process setup, wire tools, triggers, health checks, start main agent |
 | `sessions/task-consumer.ts` + `message-handler.ts` | ~250 | Poll task queue, spawn sessions, route notifications, credential redaction |
-| `sessions/ai-engine.ts` + `provider-registry.ts` + `mcp-bridge.ts` | ~300 | AI SDK streamText() runner, multi-provider registry, MCP client bridge |
+| `sessions/ai-engine.ts` + `provider-registry.ts` | ~250 | AI SDK streamText() runner, multi-provider registry |
 | `sessions/tools/` (6 tools + guards + audit) | ~400 | Built-in Read/Write/Edit/Glob/Grep/Bash tools with inline security guards |
 | `sessions/skill-loader.ts` + `subagent-factory.ts` + `prompt-builder.ts` | ~250 | Load skills/*.md, create subagent tool definitions, assemble system prompt |
 | State persistence (SQLite + Drizzle ORM) | ~300 | 9 tables: org_tree, scope_keywords, task_queue, trigger_dedup, team_status, log_entries, escalation_correlations, trigger_configs, channel_interactions |
 | Credential scrubbing + secrets | ~150 | `scrubSecrets()` + `scrubCredentialsFromContent()` in credential-scrubber.ts, `SecretString` class |
+| System rules: `tool-guidelines.md` | ~80 | LLM decision framework for tool selection (see [[Tool-Guidelines]]) |
+| System rules: `task-workflow.md` | ~60 | Structured task lifecycle phases (see [[Task-Workflow]]) |
 | Shared utilities (types, errors, logging, config) | ~300 | Error handling, structured logging, TypeScript interfaces, YAML config validation |
 
 ### Key source files
@@ -236,7 +242,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 ```
 src/
 ├── entrypoint.ts                  # Process entry: uncaught-exception handler, then imports index.ts
-├── index.ts                       # App bootstrap: wires MCP, triggers, health, starts main agent
+├── index.ts                       # App bootstrap: wire tools, triggers, health, starts main agent
 ├── bootstrap-helpers.ts           # Extracted bootstrap utilities (storage, trigger engine, channels)
 ├── health.ts                      # GET /health endpoint
 ├── channels/
@@ -249,24 +255,26 @@ src/
 │   ├── message-handler.ts         # Channel message → AI SDK streamText() → response
 │   ├── ai-engine.ts               # Core session runner: streamText() with tool loop + progress
 │   ├── provider-registry.ts       # Multi-provider registry (Anthropic, OpenAI, etc.)
-│   ├── mcp-bridge.ts              # MCP client bridge for org-MCP tool discovery
 │   ├── subagent-factory.ts        # Converts subagent/*.md → AI SDK tool() definitions
 │   ├── prompt-builder.ts          # Assembles system prompt from rules, skills, memory
 │   ├── skill-loader.ts            # Loads skills/*.md and subagents/*.md for a team session
 │   ├── team-registry.ts           # Tracks active team sessions
-│   └── tools/                     # Built-in tools: read, write, edit, glob, grep, bash,
-│                                  # tool-guards (workspace boundary, governance),
-│                                  # tool-audit (structured logging with credential scrubbing)
+│   └── tools/                     # Built-in tools + inline organization tools
+│       ├── read.ts, write.ts, edit.ts, glob.ts, grep.ts, bash.ts  # Built-in file/shell tools
+│       ├── org-tools.ts           # 10 org tools as inline AI SDK tool() definitions
+│       ├── trigger-tools.ts       # 6 trigger tools as inline tool() definitions
+│       ├── browser-tools.ts       # 8 browser tools calling BrowserRelay directly
+│       ├── web-fetch-tool.ts      # Lightweight HTTP fetch with SSRF guards
+│       ├── browser-proxy.ts       # BrowserRelay: manages @playwright/mcp lifecycle via stdio
+│       ├── url-validator.ts       # SSRF protection + domain allowlist validation
+│       ├── guards.ts              # Shared guard functions (assertCallerIsParent, assertBrowserEnabled)
+│       └── active-tools.ts        # Extracted resolveActiveTools() utility
 ├── org-mcp/
-│   ├── registry.ts                # Tool registry: 16+ tools, schema extraction, tool definitions
-│   ├── http-server.ts             # Stateless HTTP org-MCP server (Fastify)
-│   ├── browser-proxy.ts           # BrowserRelay: manages @playwright/mcp lifecycle via stdio
-│   ├── browser-tools.ts           # Browser tool definitions (navigate, snapshot, screenshot, etc.)
-│   ├── url-validator.ts           # SSRF protection + domain allowlist validation
-│   └── tools/                     # spawn-team, delegate-task, query-team, shutdown-team,
-│       │                          # create-trigger, enable-trigger, disable-trigger,
-│       │                          # list-triggers, test-trigger, get-credential,
-│       │                          # update-team, update-trigger, etc.
+│   └── tools/                     # Handler logic (preserved): spawn-team, delegate-task,
+│       │                          # query-team, shutdown-team, create-trigger,
+│       │                          # enable-trigger, disable-trigger, list-triggers,
+│       │                          # test-trigger, get-credential, update-team,
+│       │                          # update-trigger, etc.
 ├── triggers/
 │   ├── engine.ts                  # TriggerEngine: per-team handler registry, circuit breaker
 │   ├── dedup.ts                   # SQLite-backed event deduplication
@@ -296,7 +304,7 @@ src/
     └── startup-recovery.ts        # Crash recovery: re-queue pending tasks, clean up orphans
 ```
 
-Guards are implemented as inline wrappers inside each built-in tool's `execute()` function. This replaces the previous SDK hook system with direct enforcement at the tool level.
+Guards are implemented as inline wrappers inside each tool's `execute()` function -- both built-in tools (read, write, edit, glob, grep, bash) and organization tools (spawn_team, delegate_task, etc.). Shared guard functions in `guards.ts` (e.g., `assertCallerIsParent`, `assertBrowserEnabled`) enforce hierarchy and capability invariants. This replaces the previous SDK hook system with direct enforcement at the tool level.
 
 ---
 
@@ -305,15 +313,15 @@ Guards are implemented as inline wrappers inside each built-in tool's `execute()
 | Decision | Choice | Rationale |
 |---|---|---|
 | Container strategy | Single container | AI SDK provides per-session isolation (cwd, tool guards). No Docker-per-team overhead. |
-| Hierarchy mechanism | Organization MCP Server | Custom MCP as control plane manages hierarchy, routing, audit. Unlimited depth. |
+| Hierarchy mechanism | Inline AI SDK organization tools | Inline `tool()` definitions as control plane manage hierarchy, routing, audit. No HTTP transport. Unlimited depth. |
 | Team config format | config.yaml per team | Declarative manifest: scope, tools, MCP servers, provider profile. |
 | Tool restrictions | Deny-by-default via `activeTools` | Teams get explicit tool allowlists. Unlisted tools are excluded from `activeTools`. |
 | Invariant enforcement | Inline tool guards + tool handler validation + audit | Defense in depth. Guards are inside each tool's `execute()`. No single layer trusted alone. |
 | Behavior definition | Markdown rules with cascade | `system` prompt assembled from rule cascade + skills + memory. |
-| Agent hierarchy | Uniform recursive design | Every node is the same: a `streamText()` session with Org MCP tools. Main differs only in channel adapters. |
+| Agent hierarchy | Uniform recursive design | Every node is the same: a `streamText()` session with inline organization tools. Main differs only in channel adapters. |
 | Isolation model | Cooperative within trust boundary | Tool guards enforce cwd boundaries, governance, credential protection. Not OS-level. Explicit trust model. |
 | Secret management | api_key in providers.yaml | Providers declare `api_key` directly in `/data/config/providers.yaml`. No secret refs, no separate env files. |
 | Provider governance | Central approved profiles | Teams select from `/data/config/providers.yaml`. Multi-provider support via AI SDK registry (Anthropic, OpenAI, etc.). |
 | Workflow durability | SQLite for state, filesystem for memory | Task queues, org tree, dedup state in SQLite. Memory on disk. AI SDK sessions are disposable. |
 | Scheduling | Trigger Engine (not bare cron) | Formal system with schedule/message/keyword types, dedup, rate limiting, circuit breaker. SQLite-backed via `trigger_configs` table. |
-| Session engine | Vercel AI SDK 6 (`ai@^6`) | Multi-provider support, explicit tool control via `tool()`, MCP client bridge via `@ai-sdk/mcp`, subagents via `generateText()`. |
+| Session engine | Vercel AI SDK 6 (`ai@^6`) | Multi-provider support, explicit tool control via `tool()`, `@ai-sdk/mcp` for external MCP servers only, subagents via `generateText()`. |

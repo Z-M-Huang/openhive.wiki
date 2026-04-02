@@ -1,6 +1,6 @@
 # Isolation Model
 
-OpenHive v3 uses **cooperative isolation within a trust boundary**. All teams run in the same process -- isolation is enforced by the SDK and Org MCP, not by OS-level mechanisms.
+OpenHive v4 uses **cooperative isolation within a trust boundary**. All teams run in the same process -- isolation is enforced by the SDK and organization tools, not by OS-level mechanisms.
 
 This is an explicit design choice: the trust boundary is the container. Within it, isolation is cooperative and audited, not adversarial.
 
@@ -12,7 +12,7 @@ This is an explicit design choice: the trust boundary is the container. Within i
 | Secret scoping | Secret refs resolved per team | Provider registry resolves API keys at session start; values wrapped in SecretString[] |
 | Tool access | Deny-by-default via `activeTools` | Only tools matching config.yaml `allowed_tools` are included in `activeTools` array; unlisted tools invisible |
 | MCP server access | Scoped MCP servers per team | Only servers listed in team's config.yaml are connected via `@ai-sdk/mcp` |
-| Communication boundaries | Org tree validation | Org MCP enforces parent/child only for all messaging tools |
+| Communication boundaries | Org tree validation | Organization tools enforce parent/child only for all messaging tools |
 | Behavioral constraints | Rules (system prompt per team) | Rule cascade loaded at session start |
 | Shared data | Explicit `.run/shared/` directory | Teams must explicitly place files there; not in any team's cwd |
 | Credential protection | SecretString class + audit wrappers + scrubber | Defense in depth: class wrapping + `withAudit()` tool wrappers + transport-layer scrubbing |
@@ -38,7 +38,7 @@ The `classifyPath()` function in tool-guards.ts evaluates each file-system opera
 Invariant enforcement uses three layers:
 
 1. **Inline tool guards** -- each built-in tool's `execute()` validates workspace boundaries, governance rules, and credential write protection before executing
-2. **Tool handler validation** -- Org MCP tools validate caller identity, parent-child relationships; browser tools enforce SSRF protection and domain allowlists
+2. **Tool handler validation** -- Organization tools validate caller identity, parent-child relationships; browser tools enforce SSRF protection and domain allowlists
 3. **Credential scrubbing** -- `withAudit()` wrappers + `scrubSecrets()` strip secret values from all tool inputs/outputs before logging
 4. **Post-execution audit** -- structured logging of all operations with duration, tool name, and result summary
 

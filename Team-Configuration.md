@@ -1,6 +1,6 @@
 # Team Configuration
 
-Teams are created at runtime via the `spawn_team` Org MCP tool — they are not pre-configured on disk. When a team is spawned, its directory structure is scaffolded under `.run/teams/{name}/` and its `config.yaml` is written there.
+Teams are created at runtime via the `spawn_team` tool — they are not pre-configured on disk. When a team is spawned, its directory structure is scaffolded under `.run/teams/{name}/` and its `config.yaml` is written there.
 
 ```yaml
 # .run/teams/operations/config.yaml  (written by spawn_team at runtime)
@@ -82,27 +82,7 @@ The session engine resolves the selected profile at spawn time via the AI SDK pr
 
 ## Rule Cascade
 
-Rules are markdown files organized in a cascade that flows from global to team-specific. The Org MCP Server concatenates them into the `systemPrompt` at spawn time.
-
-### Loading Order
-
-```
-{systemRulesDir}/*.md                       System rules (baked into image, immutable)
-    |
-    v
-/data/rules/*.md                            Admin org rules (shared, volume-mounted)
-    |
-    v
-.run/teams/{ancestor}/org-rules/*.md        Ancestor org-rules (root → parent)
-    |
-    v
-.run/teams/{team}/org-rules/*.md            Team org-rules (cascades to this team's children)
-    |
-    v
-.run/teams/{team}/team-rules/*.md           Team-only rules (no cascade)
-```
-
-### Rule Directories
+Rules are markdown files organized in a cascade that flows from global to team-specific. The system concatenates them into the `systemPrompt` at spawn time. For the full loading order, cascade examples, and rule file format, see [[Rules-Architecture#Rule Cascade]].
 
 Each team has exactly two rule directories:
 
@@ -111,16 +91,7 @@ Each team has exactly two rule directories:
 | `org-rules/` | This team and all descendants | Yes — inherited by all sub-teams at any depth |
 | `team-rules/` | This team only | No |
 
-`team-rules/` functions like a `CLAUDE.md` for the team — it defines the team's specific identity, persona, and behavioral constraints that should not propagate to children.
-
-### Loading Strategies
-
-| Source | What It Provides | When Loaded |
-|---|---|---|
-| `systemPrompt` (concatenated cascade) | Core rules from the full cascade | Session start |
-| Team directory CLAUDE.md | CLAUDE.md from the team's directory (if present) | Session start |
-| Document MCP server | Detailed reference rules, historical memory | On demand (RAG) |
-| Direct file reads | Team-specific overrides or one-off rules | As needed during execution |
+`team-rules/` defines the team's specific identity, persona, and behavioral constraints that should not propagate to children.
 
 ---
 
@@ -167,14 +138,14 @@ When a team is spawned via `spawn_team`, it goes through an automatic bootstrap 
 The bootstrap task includes instructions for the team to:
 - Read `memory/init-context.md` and use `get_credential` tool for secrets
 - Create skill files in `skills/` for its core tasks
-- Write `memory/context.md` with its identity and configuration
+- Write `memory/MEMORY.md` with its identity and configuration
 - Create `memory/.bootstrapped` as an idempotency marker
 
 If bootstrap fails, crash recovery resets it to pending for retry.
 
 ### Credentials
 
-Credentials are stored in `config.yaml` under the `credentials` section. They are **not** injected into the agent's prompt — instead, teams access credentials at runtime via the `get_credential` MCP tool. This ensures secrets never appear in system prompts or logs. Teams cannot modify their own credentials — `config.yaml` is write-protected by the governance guard (`assertGovernanceAllowed()` blocks writes to `own-config`).
+Credentials are stored in `config.yaml` under the `credentials` section. They are **not** injected into the agent's prompt — instead, teams access credentials at runtime via the `get_credential` tool. This ensures secrets never appear in system prompts or logs. Teams cannot modify their own credentials — `config.yaml` is write-protected by the governance guard (`assertGovernanceAllowed()` blocks writes to `own-config`).
 
 ```yaml
 # .run/teams/operations/config.yaml
@@ -200,7 +171,7 @@ Credential values are automatically:
 
 ## Browser Configuration
 
-Teams can be granted browser automation capabilities by adding a `browser:` section to their config.yaml. Browser tools are proxied through the org-MCP BrowserRelay, which manages a shared @playwright/mcp child process.
+Teams can be granted browser automation capabilities by adding a `browser:` section to their config.yaml. Browser tools are proxied through the BrowserRelay, which manages a shared @playwright/mcp child process.
 
 ```yaml
 # .run/teams/web-scraper/config.yaml
@@ -222,7 +193,7 @@ maxTurns: 100
 
 Browser tools are gated at two levels:
 
-1. **Gate 1 (MCP registration):** Browser tools only appear in org-MCP when the BrowserRelay is available (i.e., @playwright/mcp is installed). Each tool call additionally checks that the calling team has a `browser:` config — teams without it receive `"browser tools not enabled for this team"`.
+1. **Gate 1 (MCP registration):** Browser tools only appear when the BrowserRelay is available (i.e., @playwright/mcp is installed). Each tool call additionally checks that the calling team has a `browser:` config — teams without it receive `"browser tools not enabled for this team"`.
 
 2. **Gate 2 (allowed_tools):** The AI SDK's `activeTools` array enforces the team's `allowed_tools` list. Even if a team has `browser:` config, browser tools are excluded from the session unless `allowed_tools` includes them (or uses `*`).
 
@@ -237,22 +208,10 @@ When `allowed_domains` is specified, `browser_navigate` validates the target URL
 
 ### BrowserRelay Architecture
 
-```
-org-MCP (localhost:3001)
-  ┌──────────────────────────────┐
-  │ browser_navigate handler     │
-  │  1. Gate 1: browser: config? │
-  │  2. Domain allowlist check   │
-  │  3. relay.callTool(...)      │
-  └──────────┬───────────────────┘
-             │
-  ┌──────────▼───────────────────┐
-  │ BrowserRelay                 │
-  │  - @playwright/mcp via stdio │
-  │  - Lazy connect on first use │
-  │  - Idle TTL auto-cleanup     │
-  │  - Reconnect on demand       │
-  └──────────────────────────────┘
+```mermaid
+flowchart TD
+    A["browser_navigate handler"] -->|"1. Gate: browser config?<br/>2. Domain allowlist check<br/>3. relay.callTool(...)"| B["BrowserRelay"]
+    B -->|"@playwright/mcp via stdio<br/>Lazy connect on first use<br/>Idle TTL auto-cleanup<br/>Reconnect on demand"| C["Chromium"]
 ```
 
 The relay is initialized at startup as a background task (non-blocking). It spawns the @playwright/mcp CLI as a child process with `--headless --no-sandbox` and communicates via the MCP stdio transport. After 5 minutes of inactivity, the browser process is automatically closed. The next tool call triggers a reconnect.

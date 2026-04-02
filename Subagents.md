@@ -1,6 +1,6 @@
 # Subagent Definitions
 
-Subagents are defined in `subagents/*.md` files. Each file defines a single agent's identity and is converted into an AI SDK `tool()` definition at session creation. When invoked, each subagent runs a `generateText()` call with isolated context -- the parent session sees only the final result text, not intermediate tool calls.
+Subagents are defined in `subagents/*.md` files. Each file defines a single agent's identity and is converted into an AI SDK `tool()` definition at session creation. When invoked, each subagent runs via `ToolLoopAgent.generate()` with isolated context -- the parent session sees only the final result text, not intermediate tool calls.
 
 > This page covers subagent definition files in detail. For the overall rule system, see [[Rules-Architecture]]. For reusable procedures that subagents follow, see [[Skills]].
 

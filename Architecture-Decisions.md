@@ -22,7 +22,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 ### ADR-2: Organization MCP Server over Agent Teams (SDK Feature)
 
-**Status:** Accepted
+**Status:** Superseded by ADR-22
 
 **Context:** The AI SDK supports tool definitions that can wrap `generateText()` calls as subagents. An alternative was to use this feature exclusively to represent the full org hierarchy.
 
@@ -354,3 +354,69 @@ Configuration files:
 - Routing quality depends on the LLM's judgment. A poorly prompted parent agent could route tasks to the wrong team. Mitigated by clear team descriptions and scope keywords as hints.
 - The `list_teams` tool adds a round-trip before delegation, but the cost is negligible compared to the task execution itself.
 - Scope keywords are still useful: they appear in `list_teams` output and help the LLM understand each team's domain without reading full configs.
+
+---
+
+### ADR-22: Inline AI SDK Tools Replace Organization MCP Server
+
+**Status:** Accepted (Supersedes ADR-2)
+
+**Context:** ADR-2 introduced a custom Organization MCP Server (~700 lines: http-server.ts 132, registry.ts 289, registry-types.ts 57, plus mcp-bridge.ts 119) served over HTTP/JSON-RPC. Both the MCP server and AI SDK sessions run in the same Node.js process. HTTP transport serializes/deserializes tool calls that never leave the process boundary. Built-in tools (Read, Write, Edit, Glob, Grep, Bash) already use the inline tool() pattern — the Org MCP was the sole outlier.
+
+**Decision:** Replace the Organization MCP Server with inline AI SDK tool() definitions. Org tools become org-tools.ts, trigger tools become trigger-tools.ts, browser tools become browser-tools.ts. A new web_fetch tool is added (web-fetch-tool.ts). Guard logic extracted to guards.ts. MCP protocol retained only for @playwright/mcp (child process over stdio) and future external MCP servers. The org-mcp/ transport layer (http-server.ts, registry.ts, registry-types.ts) and sessions/mcp-bridge.ts are removed. Tool handler files (org-mcp/tools/*.ts) are preserved unchanged.
+
+**Consequences:**
+- ~597 lines of HTTP/JSON-RPC transport code removed. Tool calls are direct function invocations.
+- All tools share the same inline guard and audit patterns.
+- Tool names change from mcp__org__spawn_team to spawn_team (config migration required for allowed_tools).
+- mcp_servers: ['org'] becomes a no-op.
+- ensureOrgMcp() removed.
+
+---
+
+### ADR-23: Prompt Cache Boundary for Rule Cascade
+
+**Status:** Accepted
+
+**Context:** The rule cascade produces a system prompt that is largely static for a given deployment. Only the trailing portion changes between turns. AI providers (Anthropic) support prompt caching that avoids re-processing a static prefix, reducing latency and cost.
+
+**Decision:** The prompt builder returns {staticPrefix, dynamicSuffix} instead of a flat string. Static prefix: system rules + admin org-rules + tool usage guide + HTTP rules. Dynamic suffix: core instructions (contains cwd), tool availability, credentials, ancestor org-rules, team rules, skills, memory, conversation history. The AI engine passes cache control hints to the provider. Tool definitions sorted per-partition before merging for stable checksums. Inspired by Claude Code's SYSTEM_PROMPT_DYNAMIC_BOUNDARY.
+
+**Consequences:**
+- Prompt cache hit rates increase for teams with stable rule sets. Cost/latency reduction scales with prompt size.
+- Rule file edits invalidate cache for affected teams.
+- The boundary marker is provider-agnostic; AI engine translates to provider-specific cache control.
+- Requires interface changes in prompt-builder.ts, message-handler.ts, and ai-engine.ts.
+
+---
+
+### ADR-24: Typed Task Queue
+
+**Status:** Accepted
+
+**Context:** The task queue treats all tasks as undifferentiated work items. In practice, tasks have distinct origins and lifecycle needs. The isInternalTask() function parsed options JSON for {internal: true}. The correlationId prefix 'trigger:' was used for type detection. These are ad-hoc hacks that don't scale.
+
+**Decision:** Add a type field to the task queue with four values: delegate, trigger, escalation, bootstrap. Each type carries type-specific defaults for notification, redaction, and circuit breaker behavior. The isInternalTask() hack is removed. query_team remains synchronous (no task type needed). Migration backfills existing bootstrap and trigger rows using options JSON and correlationId patterns, with dual-read fallback during transition.
+
+**Consequences:**
+- Task processing becomes a type switch instead of scattered boolean checks.
+- New types can be added by extending the union.
+- Migration is backward-compatible (DEFAULT 'delegate').
+- Existing bootstrap/trigger rows require backfill SQL.
+- correlationId is NOT removed — still used by circuit breaker for trigger naming.
+
+---
+
+### ADR-25: Structured Task Workflow (Discover, Plan, Act, Verify, Done)
+
+**Status:** Accepted
+
+**Context:** Agents receiving tasks tend to jump directly to implementation without adequate discovery or verification. Structured workflows improve completion quality, but code-orchestrated pipelines add complexity and rigidity.
+
+**Decision:** Implement as a system rule only (task-workflow.md), not a code-orchestrated pipeline. Five phases: Discover, Plan, Act, Verify, Done. The rule instructs agents to be especially thorough with discover/plan for structural changes (team spawn/shutdown, trigger create/update) — presenting the plan to the user and waiting for confirmation. No code-level phase enforcement. Rules-first approach (ADR-3). Inspired by Claude Code's Ralph Loop plugin.
+
+**Consequences:**
+- Zero code added. Compliance depends on model instruction-following.
+- The workflow can be customized per team via team-rules overrides.
+- No phase state stored in SQLite.
+- If compliance proves insufficient, code enforcement can be added later.

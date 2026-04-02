@@ -12,7 +12,7 @@
 | `warn` | Recoverable problems | Task retry, session re-spawn, dedup collision, scope ambiguity |
 | `error` | Failures requiring attention | Task permanently failed, session crash, config validation error, hook failure |
 
-Default level: `info`. Configurable globally (`/data/config/logging.yaml`) and per-team (`config.yaml`).
+Default level: `info`. Configurable globally via `log_level` in `/data/config/config.yaml`.
 
 ## What Is Logged (Verbose by Default)
 
@@ -25,7 +25,7 @@ Every operation produces structured log entries:
 - **Routing:** list_teams queries, delegation target selection
 - **Triggers:** fire, dedup hit, dedup miss, rate limit, dispatch target
 - **Rule loading:** which rules loaded, cascade order, any conflicts detected
-- **MCP operations:** MCP tool calls, MCP server connections/disconnections
+- **Organization tool operations:** tool calls, server connections/disconnections
 - **Errors:** full stack traces, context, affected team/task/agent
 
 ## Transports (Dual Output)
@@ -35,18 +35,7 @@ Logs go to **two destinations** simultaneously:
 1. **stdout** -- Structured JSON via Pino. Default sink. Always active. Enables `docker logs`, log aggregation, and piping to external services.
 2. **SQLite** -- All log entries at `info` level and above persisted to `.run/openhive.db` `log_entries` table. Schema: `(id, level, message, context, duration_ms, created_at)`. Context is a JSON string containing structured metadata (team, taskId, tool name, etc.).
 
-Users can add additional transports (Loggly, file rotation, etc.) via `/data/config/logging.yaml`:
-
-```yaml
-# /data/config/logging.yaml
-level: info                    # global default
-transports:
-  stdout: { enabled: true }    # always on
-  sqlite: { enabled: true, retention_days: 30 }
-  # loggly: { enabled: true, token_ref: LOGGLY_TOKEN, subdomain: mycompany }
-teams:
-  operations: { level: debug } # per-team override
-```
+The logging configuration schema (`loadLogging()` in `config/loader.ts`) supports additional transports and per-team overrides, but these are not yet wired into bootstrap. Currently only the global `log_level` from `config.yaml` is used.
 
 ## Credential Scrubbing (Hard Requirement)
 

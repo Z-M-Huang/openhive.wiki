@@ -1,6 +1,6 @@
 # Rules Architecture
 
-Rules are the primary mechanism for defining and evolving agent behavior in OpenHive v3. Code enforces invariants (workspace boundaries, secret scoping, communication paths). Rules define everything else: what agents do, how they make decisions, what policies they follow, and how they improve over time.
+Rules are the primary mechanism for defining and evolving agent behavior in OpenHive v4. Code enforces invariants (workspace boundaries, secret scoping, communication paths). Rules define everything else: what agents do, how they make decisions, what policies they follow, and how they improve over time.
 
 **Core principle:** If behavior can be expressed as a rule, it is a rule -- not code.
 
@@ -32,7 +32,7 @@ The division of responsibility:
 | Layer | Responsibility | Examples |
 |---|---|---|
 | **Rules (markdown)** | Behavior, policy, judgment, procedures | "Escalate incidents within 5 minutes", "Review all PRs before merge", "Use deploy skill for releases" |
-| **Code (TypeScript)** | Invariants, enforcement, I/O | Workspace boundary guards (tool-guards.ts), secret resolution, channel adapters, Org MCP tool validation |
+| **Code (TypeScript)** | Invariants, enforcement, I/O | Workspace boundary guards (tool-guards.ts), secret resolution, channel adapters, organization tool validation |
 
 Rules are loaded into agent sessions as part of the `systemPrompt`. They are the agent's instructions -- the agent follows them because they are part of its prompt, not because code forces compliance. Code-enforced invariants exist as a safety net for properties that must never be violated regardless of what rules say (e.g., a team cannot access another team's secrets even if a rule tells it to).
 
@@ -54,13 +54,20 @@ Rules are loaded into agent sessions as part of the `systemPrompt`. They are the
 
 ## Rule Types
 
-### System Rules (Baked In)
+### System Rules
 
 **Location:** baked into the container image
 
-Apply to every agent in the system unconditionally. These rules are compiled into the image at build time and cannot be changed without a new image build. They define absolute invariants: workspace boundaries, secret handling, communication path enforcement, and hard behavioral constraints.
+Apply to every agent in the system unconditionally. These rules are compiled into the image at build time and cannot be changed without a new image build. They serve two purposes: (1) code-enforced invariants (workspace boundaries, secret handling, communication path enforcement) that agents cannot bypass, and (2) behavioral guidance (tool selection framework, task workflow) loaded into the `systemPrompt` via `cascade.ts` so agents follow them as highest-priority instructions.
 
-Agents cannot read, modify, or override system rules. They are invisible to agents — enforced entirely in code.
+Agents cannot modify or override system rules. The behavioral guidance rules are loaded into the prompt at cascade Tier 1 (highest precedence). The code-enforced invariants operate independently of the prompt.
+
+```
+/app/system-rules/
+├── tool-guidelines.md      # LLM decision framework for tool selection (see [[Tool-Guidelines]])
+├── task-workflow.md         # Structured discover→plan→act→verify→done lifecycle (see [[Task-Workflow]])
+├── ...                      # Other system rules (ethics, sdk-capabilities, escalation-policy, etc.)
+```
 
 ### Admin Org Rules
 
@@ -148,11 +155,22 @@ The cascade above covers what is loaded into `systemPrompt` at spawn. Agents hav
 | Source | What It Provides | When Loaded |
 |---|---|---|
 | `systemPrompt` (cascade) | Core rules from the full hierarchy | Session start |
-| Team directory CLAUDE.md | CLAUDE.md from the team's directory (if present) | Session start |
-| Document MCP server | Detailed reference rules, large procedure docs | On demand (RAG) |
+| Skills (`skills/*.md`) | Step-by-step procedures loaded into prompt | Session start |
+| Memory (`memory/MEMORY.md`) | Persistent team context and decisions | Session start |
 | Direct file reads | One-off rules or situational overrides | As needed |
 
-For large rule sets, keep the `systemPrompt` cascade focused on essential policies and load detailed reference material through the Document MCP on demand.
+For large rule sets, keep the `systemPrompt` cascade focused on essential policies and load detailed reference material through direct file reads on demand.
+
+### Prompt Cache Boundary
+
+The rule cascade is divided into a static prefix and a dynamic suffix to maximize prompt cache hit rates (ADR-23).
+
+| Segment | Contents | Cache Behavior |
+|---|---|---|
+| Static prefix | System rules + admin org-rules (/data/rules/*.md) + tool usage guide + HTTP rules | Identical across all teams and sessions. Cached once, reused globally. |
+| Dynamic suffix | Core instructions (cwd), tool availability, credentials, ancestor org-rules, team org-rules, team-rules, skills, memory, conversation history | Varies per team and per message. Not cached. |
+
+The boundary is the transition from admin org-rules to ancestor org-rules. Everything before is shared; everything after is team-specific.
 
 ---
 
@@ -281,7 +299,7 @@ system rules (baked in)  >  admin org-rules (/data/rules/)  >  ancestor org-rule
 Higher-level rules always take precedence. Specifically:
 
 1. **Soft override:** If a lower-level rule refines or narrows a higher-level rule without contradicting it, both are loaded normally (e.g., admin org-rules say "test before deploy", team-rule adds "run integration tests AND unit tests").
-2. **Hard conflict:** If a team-rule directly contradicts an admin org-rule or an inherited ancestor org-rule, the **spawn fails with an error**. The error message identifies both rules and the conflict. The team cannot start until the conflict is resolved.
+2. **Hard conflict:** If a team-rule directly contradicts an admin org-rule or an inherited ancestor org-rule, the validator **logs a warning** identifying both rules and the conflict (validator.ts:34). The session still starts — current implementation warns rather than blocks. Future iterations may enforce hard blocks for critical conflicts.
 3. **Explicit override with `[OVERRIDE]` prefix:** A rule can include `[OVERRIDE]` as a prefix in its heading to explicitly override a parent rule on the same topic. This requires admin approval and is logged. Example:
 
 ```markdown
@@ -296,7 +314,7 @@ Hotfix deployments are permitted any day, including Fridays.
 1. Collect all rules in cascade order (system rules -> admin org-rules -> ancestor org-rules -> team-rules)
 2. For each rule, extract its topic (from the `#` heading)
 3. Detect same-topic rules at different levels
-4. If contradictory and no `[OVERRIDE]` marker: fail spawn with a descriptive error
+4. If contradictory and no `[OVERRIDE]` marker: log warning with both rules identified (current behavior; future: may block spawn)
 5. If `[OVERRIDE]` is present: verify admin approval flag exists, then allow the override
 6. Log all detected overlaps (even non-conflicting ones) at `debug` level for audit
 

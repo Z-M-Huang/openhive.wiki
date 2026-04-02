@@ -37,55 +37,42 @@ With `cascade: true`, all descendant teams are cleaned depth-first before the pa
 flowchart TD
     A[Container starts] --> B[Bootstrap loads config]
     B --> C[Load org tree from SQLite]
-    C --> D{Pending tasks in queue?}
-    D -->|Yes| E[Re-spawn team sessions from config.yaml]
-    D -->|No| F[Start main agent only]
-    E --> G[Feed pending tasks to re-spawned sessions]
-    G --> H[Resume trigger engine]
-    F --> H
+    C --> D[Reset running tasks to pending]
+    D --> E[Start main agent]
+    E --> F[Resume trigger engine]
+    F --> G[Pending tasks picked up on demand]
+    G --> H
     H --> I[Load triggers from SQLite trigger_configs]
     I --> J[System operational]
 ```
 
 On restart:
 1. Load org tree from SQLite (who are the teams, what are the parent-child relationships)
-2. Re-spawn sessions from `.run/teams/{name}/config.yaml` for teams with pending tasks (sessions are never resumed -- always fresh)
-3. Re-queue pending tasks from SQLite state
-4. Memory files provide context continuity across the fresh sessions
+2. `startup-recovery.ts` resets any `running` tasks back to `pending` and identifies teams with pending work
+3. Pending tasks are picked up by normal task processing as new messages arrive or triggers fire (sessions are spawned on demand, not eagerly re-created)
+4. Memory files provide context continuity across fresh sessions
 5. Load active triggers from SQLite `trigger_configs` table via `triggerEngine.loadFromStore()`
 6. Resume the Trigger Engine (schedule handlers start firing)
 
 ## Crash During Task Execution
 
-If a session dies mid-task (container restart, OOM kill, unexpected exception, etc.), the system recovers automatically:
+If a session dies mid-task (container restart, OOM kill, unexpected exception, etc.), recovery happens at the next container startup:
 
 1. **Session is lost.** The SDK `query()` session is disposable -- there is nothing to resume.
-2. **Org MCP detects the loss.** Either a periodic health check discovers the session is gone, or the next `delegate_task` / `get_status` call targeting that team fails.
-3. **Task marked as failed.** The Org MCP updates the task's status in SQLite to `failed` with reason `session_lost`.
-4. **Task re-queued.** The failed task is re-inserted into the team's priority queue with its original priority.
-5. **Fresh session spawned.** The Org MCP reads the team's `.run/teams/{name}/config.yaml` and creates a new `query()` session (same process as on-demand spawning).
-6. **Re-queued task dispatched.** The new session picks up the re-queued task from the priority queue.
-7. **Memory provides continuity.** The team's per-team memory files (`MEMORY.md`, `decisions.md`, `lessons.md`) give the fresh session context from before the crash.
+2. **Recovery runs at startup.** `startup-recovery.ts` scans the `task_queue` table and resets any tasks with status `running` back to `pending` (startup-recovery.ts:42). There is no runtime session-loss detection or health check -- recovery is startup-only.
+3. **Pending tasks re-dispatched.** The normal restart recovery flow (see above) re-spawns team sessions and feeds them the now-pending tasks.
+4. **Memory provides continuity.** The team's per-team memory files give the fresh session context from before the crash.
 
-```
-Task executing in session
-        |
-    Session dies (OOM, restart, etc.)
-        |
-    Org MCP detects session_lost
-        |
-    Task status -> "failed" (reason: session_lost)
-        |
-    Task re-queued with original priority
-        |
-    Fresh session spawned from .run/teams/{name}/config.yaml
-        |
-    Task dispatched to new session
-        |
-    Memory files provide pre-crash context
+```mermaid
+flowchart TD
+    A[Task executing in session] --> B[Container crashes<br/>OOM / restart / etc.]
+    B --> C[Container restarts]
+    C --> D["startup-recovery.ts:<br/>UPDATE task_queue SET status='pending'<br/>WHERE status='running'"]
+    D --> E[Normal restart recovery:<br/>re-spawn sessions, feed pending tasks]
+    E --> F[Memory files provide pre-crash context]
 ```
 
-**No manual intervention is required.** The only observable effect is that the task takes longer (it restarts from the beginning, not from a mid-task checkpoint). If the same task fails repeatedly (configurable threshold, default: 3), it is marked as `permanently_failed` and escalated to the parent team.
+**No manual intervention is required.** The only observable effect is that the task restarts from the beginning (not from a mid-task checkpoint). Tasks that were `running` at crash time are retried as `pending` on the next startup.
 
 ## Automated Backups
 

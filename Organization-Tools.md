@@ -1,0 +1,174 @@
+# Organization Tools
+
+Organization tools are inline AI SDK `tool()` definitions that execute in-process alongside the agent session. They are the control plane for team orchestration -- managing the org tree, task routing, escalation, and team lifecycle.
+
+In v4, these tools replace the v3 Org-MCP HTTP server. There is no serialization, no HTTP transport, no separate process. Each tool's `execute()` function runs directly in the session's Node.js process with full access to shared stores via closure.
+
+## OrgToolContext
+
+Every org/trigger/browser tool receives an `OrgToolContext` object via closure. This interface replaces the v3 `OrgMcpDeps` (previously wired through the HTTP server).
+
+```typescript
+// registry.ts:45-60
+interface OrgToolContext {
+  teamName: string;           // identity of the calling team
+  sourceChannelId: string;    // originating channel for notification routing
+  orgStore: OrgStore;         // org tree, scope keywords (SQLite)
+  taskQueueStore: TaskQueueStore;  // priority task queue (SQLite)
+  triggerConfigStore: TriggerConfigStore; // trigger definitions (SQLite)
+  triggerEngine: TriggerEngine;    // runtime trigger management
+  runDir: string;             // .run/ directory path
+  browserRelay?: BrowserRelay;     // present only if team has browser: config
+}
+```
+
+The closure pattern: `buildOrgTools(ctx: OrgToolContext)` returns a record of `tool()` definitions. Each tool's `execute()` body closes over `ctx`, so it has direct access to stores without any serialization or transport layer. See [[SDK-Integration#Inline Tool Assembly]] for how context is constructed per session.
+
+## Inline Tool Pattern
+
+### v3 call path (removed)
+```
+session → MCP HTTP client → HTTP/JSON-RPC → Org-MCP Server → handler(input, callerId) → stores
+```
+~597 lines of transport code: HTTP server setup, JSON-RPC parsing, client configuration, health checks.
+
+### v4 call path
+```
+session → tool.execute(input) → guardrail checks → stores
+```
+Direct function calls. No serialization. No HTTP roundtrip. The AI SDK calls `execute()` on the tool object, which runs the same business logic that the v3 handler contained.
+
+**Benefits:**
+- **Latency:** eliminates HTTP roundtrip for every tool call
+- **Debugging:** single stack trace from session through tool to store
+- **Type safety:** input/output types checked at compile time (Zod schemas)
+- **Code reduction:** ~597 lines of transport infrastructure removed
+
+## Tool Categories
+
+### org-tools.ts
+
+| Tool | Purpose | Enforcement |
+|------|---------|-------------|
+| `spawn_team(name, config_path?, description?, scope_accepts?, init_context?, credentials?)` | Create a new team session from config. Optionally passes user context and credentials. Auto-queues bootstrap task. | Records parent-child in org tree. Validates config. Bootstrap task inherits originating channel. |
+| `delegate_task(team, task, priority?)` | Send a task to a child team | Validates caller is parent. Enqueues in priority queue. Threads originating channel for notification routing. |
+| `query_team(team, query)` | Synchronously query a child team and return its response | Validates caller is parent. |
+| `escalate(message, reason?)` | Send an issue to the caller's parent | Delivers to immediate parent only. Logged with correlation ID. |
+| `send_message(target, message)` | Direct message to parent or child | Validates target is caller's direct parent or child. |
+| `get_status(team?)` | Query status of managed teams | Returns only the caller's own children. Shows queue depth, current task, pending tasks. |
+| `list_teams(recursive?)` | List child teams with descriptions, scope keywords, and status for routing decisions | Returns only the caller's own children (and optionally their descendants). Provides team name, description, keywords, status, queue depth. |
+| `get_credential(key)` | Retrieve a credential value at runtime | Returns the raw value from the team's `config.yaml` credentials section. Never logged or exposed in prompts. |
+| `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
+| `shutdown_team(name, cascade?)` | End a child team's session and clean up all team data | Terminates session. Deletes all team-scoped DB rows. Removes `.run/teams/{name}/` directory. With `cascade: true`, recursively shuts down all descendants depth-first. |
+
+### trigger-tools.ts
+
+| Tool | Purpose | Enforcement |
+|------|---------|-------------|
+| `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?)` | Create a new trigger in `pending` state | Validates caller is parent. Stores in SQLite `trigger_configs` table. |
+| `enable_trigger(team, trigger_name)` | Activate a pending or disabled trigger | Validates caller is parent. Sets state to `active`, registers handler. |
+| `disable_trigger(team, trigger_name)` | Deactivate a trigger | Validates caller is parent. Sets state to `disabled`, unregisters handler. |
+| `list_triggers(team)` | List all triggers and their states | Returns trigger name, type, state, failure count. |
+| `test_trigger(team, trigger_name, max_turns?)` | Fire a trigger once for testing | Enqueues task without changing trigger state. Returns `taskId` for tracking. |
+| `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?)` | Update an existing trigger's config, task, or settings | Validates caller is parent. If trigger is active, handlers are re-registered automatically. |
+
+For trigger engine internals (circuit breaker, failure handling), see [[Triggers#Trigger Management Tools]].
+
+### browser-tools.ts
+
+| Tool | Purpose | Enforcement |
+|------|---------|-------------|
+| `browser_navigate(url)` | Navigate to a URL | Team must have `browser:` config. SSRF protection blocks private/reserved IPs. Domain allowlist enforced if `allowed_domains` specified. |
+| `browser_snapshot()` | Take an accessibility snapshot of the current page | Returns YAML accessibility tree with element refs. |
+| `browser_screenshot()` | Take a visual screenshot | Returns ImageContent (base64 PNG). |
+| `browser_click(element?, ref?)` | Click an element on the page | Uses element text or ref from snapshot. |
+| `browser_type(text, element?, ref?)` | Type text into an element | Targets element by text or ref. |
+| `browser_go_back()` | Navigate back in browser history | |
+| `browser_go_forward()` | Navigate forward in browser history | |
+| `browser_close()` | Close the browser tab | |
+
+For SSRF protection, domain allowlist, and BrowserRelay lifecycle, see [[Browser-Proxy]].
+
+### web-fetch-tool.ts
+
+| Tool | Purpose | Enforcement |
+|------|---------|-------------|
+| `web_fetch(url, method?, headers?, body?)` | Fetch a URL and return the response body | SSRF protection via `validateBrowserUrl()`. Domain allowlist enforced. |
+
+For the canonical specification, see [[Browser-Proxy#Web Fetch Tool]].
+
+## Guardrails
+
+| Guardrail | Enforced In | Implementation |
+|-----------|-------------|----------------|
+| Parent-child validation | `assertIsParentOf(orgTree, teamName, team)` in `execute()` body | Every tool that targets a child team checks the org tree before proceeding. Rejects with clear error if caller is not the parent. |
+| Workspace boundary | `assertInsideBoundary(path, cwd)` | File-system tools validate that all paths resolve within the team's workspace. Prevents traversal attacks. |
+| SSRF protection | `validateBrowserUrl(url, allowedDomains)` | Blocks private/reserved IP ranges, validates against domain allowlist. See [[Browser-Proxy#SSRF Protection]]. |
+| Credential scrubbing | `withAudit()` wrapper on all tools | Wraps every tool call with audit logging. Scrubs credential values from logs. |
+| Deny-by-default | `activeTools` filter from `config.yaml` `allowed_tools` | Only tools explicitly listed in the team's `allowed_tools` config are made available to the session. Unlisted tools are not registered. |
+
+## Communication Flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Main as Main Agent
+    participant Eng as Engineering
+    participant FE as Frontend
+
+    User->>Main: "Build a login page"
+    Main->>Main: Decide: delegate to Engineering
+    Main->>Eng: delegate_task("engineering", "Build login page")
+    Note over Eng: Matches keywords: "development"
+    Eng->>Eng: Decide: delegate UI work to Frontend
+    Eng->>FE: delegate_task("frontend", "Build login page UI")
+    FE->>FE: Execute task with react-dev subagent
+    FE-->>Eng: Result: "Login page UI complete"
+    Eng-->>Main: Result: "Login page complete"
+    Main-->>User: "Login page is ready"
+```
+
+## LLM-Driven Routing
+
+Routing decisions are made by the LLM (parent agent), not by keyword-matching code. The `list_teams` tool provides the parent with all the information it needs to choose the right child team for a task.
+
+### Workflow
+
+1. Parent calls `list_teams(recursive: true)` to see its children (and optionally the full subtree)
+2. Each entry includes: team name, description, scope keywords (as routing hints), status, and pending queue depth
+3. The parent LLM reads the team descriptions and keywords, then decides which child best fits the task
+4. Parent calls `delegate_task` or `query_team` targeting the chosen child
+
+Scope keywords are stored in the `scope_keywords` SQLite table and serve as **routing hints** for the LLM -- they help the parent agent understand what each team handles. There is no automated keyword-matching gate; the LLM makes the routing decision using the full context of the task and the available teams.
+
+When creating teams without a `config_path`, providing `scope_accepts` keywords is recommended so that `list_teams` can surface useful routing metadata to parent agents.
+
+---
+
+## Task Queue
+
+Each team has a **priority admission-order queue** managed in SQLite.
+
+### Behavior
+
+- One active session per team (no duplicate sessions for the same team)
+- `delegate_task` adds tasks to the queue with an optional priority (default: `normal`)
+- Tasks are ordered by priority level, then FIFO within the same priority
+- **No mid-task preemption** -- only pending tasks can be reordered
+- `get_status` returns queue depth, current task, and pending tasks
+- Queue state is durable in SQLite -- survives container restarts
+
+### Priority Levels
+
+| Priority | Use Case |
+|---|---|
+| `critical` | Incidents, security alerts |
+| `high` | User-facing requests, escalations |
+| `normal` | Standard delegated work (default) |
+| `low` | Background maintenance, cleanup |
+
+---
+
+## Scenarios
+
+For end-to-end operational scenarios, see [[Scenarios]].

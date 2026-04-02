@@ -1,31 +1,15 @@
-# Browser Proxy (org-MCP → @playwright/mcp)
+# Browser Proxy
 
-OpenHive provides browser automation through `@playwright/mcp`, proxied through the org-MCP server. This gives centralized audit logging, team-level gating, and domain allowlisting for all browser tool calls.
+OpenHive provides browser automation through `@playwright/mcp` via inline browser tool definitions. Each tool's `execute()` function calls the BrowserRelay directly, with centralized audit logging via `withAudit()` wrappers, team-level gating, and SSRF protection with optional domain allowlisting on `browser_navigate`.
 
 ## Architecture
 
-```
-Team Session (web-team)
-  │
-  │ mcp__org__browser_navigate({ url: "..." })
-  │
-  ▼
-org-MCP HTTP Server (localhost:3001)
-  │
-  │ 1. Gate 1: getTeamConfig(callerId).browser exists?
-  │ 2. Domain allowlist: validateBrowserUrl(url, allowed_domains)
-  │ 3. browserRelay.callTool("browser_navigate", { url })
-  │
-  ▼
-BrowserRelay (browser-proxy.ts)
-  │
-  │ MCP Client ↔ StdioClientTransport
-  │
-  ▼
-@playwright/mcp (child process, --headless --no-sandbox)
-  │
-  ▼
-Chromium (PLAYWRIGHT_BROWSERS_PATH)
+```mermaid
+flowchart TD
+    A["Team Session (web-team)"] -->|"browser_navigate({ url })"| B["browser tool execute()<br/>(browser-tools.ts)"]
+    B -->|"1. Gate: browser config exists?<br/>2. validateBrowserUrl()<br/>3. relay.callTool()"| C["BrowserRelay<br/>(browser-proxy.ts)"]
+    C -->|"MCP Client / StdioClientTransport"| D["@playwright/mcp<br/>(child process, --headless)"]
+    D --> E["Chromium"]
 ```
 
 ## BrowserRelay Lifecycle
@@ -57,16 +41,16 @@ If found, it passes `--executable-path` to the CLI. This avoids the default beha
 
 ## Tool Registration
 
-Browser tools are conditionally registered in `buildToolDefs()`:
+Browser tools are conditionally registered in `buildBrowserTools(ctx: OrgToolContext)`:
 
 ```typescript
 if (deps.browserRelay?.available) {
-  tools.push(...buildBrowserToolDefs({ ...deps, browserRelay: deps.browserRelay }));
+  tools.push(...buildBrowserTools(ctx));
 }
 ```
 
 This means:
-- No `@playwright/mcp` installed → no browser tools in org-MCP
+- No `@playwright/mcp` installed → no browser tools available
 - Relay available but team has no `browser:` config → tools exist but return error on call (Gate 1)
 - Relay available and team has `browser:` config → tools work
 
@@ -82,6 +66,21 @@ This means:
 | `browser_go_back` | Browser history back | No |
 | `browser_go_forward` | Browser history forward | No |
 | `browser_close` | Close the browser tab | No |
+
+## Web Fetch Tool
+
+The `web_fetch` tool provides lightweight HTTP GET/POST without launching Playwright. It reuses `validateBrowserUrl()` for SSRF protection and respects the team's domain allowlist.
+
+| Parameter | Required | Description |
+|---|---|---|
+| `url` | Yes | Target URL (validated against SSRF rules and domain allowlist) |
+| `method` | No | `GET` (default) or `POST` |
+| `headers` | No | Key-value map of request headers |
+| `body` | No | Request body (for POST requests) |
+
+**Returns:** `{ status, headers, body }` — the HTTP status code, response headers, and response body as text.
+
+**Availability:** Any team can use `web_fetch` by including it in `allowed_tools`. It does not require `browser:` config since it does not use Playwright or Chromium.
 
 ## SSRF Protection
 
@@ -105,13 +104,13 @@ The `validateBrowserUrl()` function also checks the URL hostname against the tea
 - **No allowlist** (omitted or empty): All public URLs allowed
 - **Exact match**: `example.com` matches `example.com`
 - **Glob match**: `*.example.com` matches `sub.example.com` but not `example.com` itself
-- **No scheme restrictions**: `http`, `https`, `ftp` all allowed for public hosts
+- **Scheme restrictions**: only `http:` and `https:` are permitted (url-validator.ts rejects all other schemes including `ftp:`)
 
 Domain validation runs **only** on `browser_navigate`. Other tools (snapshot, screenshot, click, etc.) operate on the already-navigated page.
 
 ## Audit Logging
 
-Browser tool calls flow through the same audit path as all other org-MCP tools. The org-MCP HTTP server (http-server.ts) logs `McpToolCall:start` and `McpToolCall:end` events with tool name, callerId, duration, and outcome. MCP tools assembled into sessions are wrapped with `withAudit()` (tool-audit.ts) for credential scrubbing.
+Each browser tool is wrapped with `withAudit()` (tool-audit.ts), which logs tool call start/end events with tool name, callerId, duration, and outcome. The wrapper also handles credential scrubbing before persisting audit records.
 
 ## Configuration
 
@@ -122,7 +121,7 @@ browser:
   allowed_domains:       # optional — omit for unrestricted access
     - "*.example.com"
     - "example.com"
-  timeout_ms: 30000      # optional, default 30000
+  timeout_ms: 30000      # optional, default 30000 — accepted in config schema but not yet consumed by browser tools
 ```
 
 The `BrowserConfig` type and Zod schema:
@@ -130,7 +129,7 @@ The `BrowserConfig` type and Zod schema:
 ```typescript
 interface BrowserConfig {
   readonly allowed_domains?: readonly string[];
-  readonly timeout_ms?: number;  // default 30000
+  readonly timeout_ms?: number;  // accepted in schema; not yet used by browser tool calls
 }
 ```
 

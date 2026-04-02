@@ -26,22 +26,23 @@ The WebSocket adapter (`/ws`) uses a progressive response protocol with four mes
 
 ### Request/Response Flow
 
-```
-Client                          Server
-  │                               │
-  │──── JSON {message: "..."}────>│
-  │                               │── spawn AI session
-  │<──── {type: "ack", ...} ─────│── AI-generated acknowledgment
-  │<──── {type: "progress", ...} ─│── (optional) streaming updates
-  │<──── {type: "response", ...} ─│── final response
-  │                               │
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Server
+
+    Client->>Server: JSON {message: "..."}
+    Server->>Server: Spawn AI session
+    Server-->>Client: {type: "ack", ...}
+    Server-->>Client: {type: "progress", ...} (optional)
+    Server-->>Client: {type: "response", ...}
 ```
 
 ### JSON Structure
 
 **Client → Server:**
 ```json
-{"message": "Build a login page"}
+{"content": "Build a login page"}
 ```
 
 **Server → Client (ack):**
@@ -61,7 +62,7 @@ Client                          Server
 
 **Server → Client (error):**
 ```json
-{"type": "error", "content": "OpenHive is not configured yet..."}
+{"type": "error", "error": "OpenHive is not configured yet..."}
 ```
 
 ### Per-Socket Serialization
@@ -101,9 +102,8 @@ The `ChannelRouter` wraps each `adapter.connect()` call in a try-catch. If one a
 The Discord adapter connects via Discord.js and supports:
 
 - **Watched channels**: optional allowlist of channel IDs to listen on
-- **Notification channels**: channels that receive task completion notifications
 - **Message chunking**: responses over 2000 characters are split into multiple messages
-- **Progress streaming**: intermediate results sent as channel messages
+- **Progress streaming**: first assistant text as quick ack, subsequent updates as channel messages
 
 Configure in `channels.yaml`:
 ```yaml
@@ -111,8 +111,6 @@ discord:
   token: BOT_TOKEN
   watched_channels:
     - "123456789"
-  notify_channels:
-    - "987654321"
 ```
 
 ## CLI Adapter

@@ -1,0 +1,555 @@
+# Scenarios
+
+End-to-end operational walkthroughs. Each scenario shows the complete flow from user action to final result, including failure modes and system behavior. For component details, see the linked pages.
+
+> **Convention:** Scenarios show the _flow_ (who calls what, in what order). They do not duplicate component documentation -- they link to the canonical pages for details.
+
+---
+
+## 1. User Creates a Team (spawn_team)
+
+### Happy Path
+
+1. User messages: "Create a QA team"
+2. Main agent decides to spawn a child team -- calls `spawn_team(name: "qa", description: "...", scope_accepts: ["testing", "qa"], init_context: "...")`
+3. `spawn_team` handler (see [[Organization-Tools#org-tools.ts]]):
+   - a. Validates: name not already in org tree (spawn-team.ts:92 -- duplicate check **before** scaffolding)
+   - b. Scaffolds directory: `.run/teams/qa/` with `config.yaml`, `memory/`, `org-rules/`, `team-rules/`, `skills/`, `subagents/`
+   - c. Registers in org tree (SQLite `org_tree` table)
+   - d. Stores scope keywords (SQLite `scope_keywords` table)
+   - e. Auto-queues bootstrap task (type: `bootstrap`, priority: critical)
+4. TaskConsumer picks up bootstrap task -- fresh `handleMessage()` call processes `init_context`
+5. Bootstrap completes -- summary notification: `[qa] Team bootstrapped and ready`
+6. Parent sees via `get_status`: `(initializing)` while bootstrap runs, then active after
+
+### Failure: Duplicate Team Name
+
+`spawn_team` rejects at step 3a (before any scaffolding occurs)
+- --> Returns error: `Team 'qa' already exists`
+- --> No filesystem or SQLite changes made
+
+### Failure: Scaffolding Fails (disk full, permission error)
+
+Step 3a passes, 3b fails mid-way
+- --> Rollback: removes partially scaffolded directory, returns error to parent
+- --> No partial state left in SQLite or filesystem (spawn-team.ts rollback logic)
+
+### Failure: Bootstrap Task Fails
+
+Steps 3a-3e succeed, but bootstrap session hits `max_turns` or errors in step 4
+- --> Task marked `failed`; parent sees "Bootstrap failed" via `get_status`
+- --> Team exists in org tree but may need manual intervention or `shutdown_team`
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Main as Main Agent
+    participant Handler as spawn_team handler
+    participant FS as Filesystem
+    participant DB as SQLite
+    participant TC as TaskConsumer
+    participant QA as QA Session
+
+    User->>Main: "Create a QA team"
+    Main->>Handler: spawn_team(name:"qa", ...)
+    Handler->>DB: Check org_tree for "qa"
+    alt Duplicate name
+        DB-->>Handler: exists
+        Handler-->>Main: Error: "Team 'qa' already exists"
+    else Name available
+        DB-->>Handler: not found
+        Handler->>FS: Scaffold .run/teams/qa/
+        Handler->>DB: Insert org_tree + scope_keywords
+        Handler->>DB: Enqueue bootstrap task (critical)
+        Handler-->>Main: Success: team created
+        TC->>DB: Dequeue bootstrap task
+        TC->>QA: handleMessage(init_context)
+        QA-->>TC: Bootstrap complete
+        TC->>Main: Notification: "[qa] bootstrapped"
+    end
+```
+
+---
+
+## 2. User Delegates a Task (delegate_task)
+
+### Happy Path
+
+1. User messages: "Review the PR on the auth module"
+2. Main agent calls `list_teams()` to see available children (see [[Organization-Tools#LLM-Driven Routing]])
+3. Main agent picks "engineering" based on description/keywords -- calls `delegate_task("engineering", "Review PR on auth module", priority: "high")`
+4. `delegate_task` handler validates: "engineering" is a **direct child** of caller (delegate-task.ts:51)
+5. Task enqueued in SQLite `task_queue` (type: `delegate`, priority: high, `sourceChannelId` from caller)
+6. TaskConsumer dequeues task -- fresh `handleMessage()` call creates new session for engineering
+7. Engineering session processes task (may use subagents, delegate further to own children)
+8. Result stored in `task_queue` -- notification routed to `sourceChannelId`
+
+### Failure: Target Not a Direct Child
+
+`delegate_task` validates parent-child, not just ancestry -- caller must be **direct** parent
+- --> Returns error: `Team 'engineering' is not a child of 'main'`
+- --> Must traverse through intermediate teams (escalate or re-route)
+
+### Failure: Wrong Team Selected (runtime)
+
+Steps 1-7 proceed, but engineering team cannot handle the task
+- --> Engineering calls `escalate({message: "This is a frontend issue, not backend"})`
+- --> Escalation creates type: `escalation` task for parent (Main)
+- --> Main receives escalation, re-routes to correct team
+
+### Failure: Target Team Does Not Exist
+
+Steps 1-3 proceed, but "engineering" not in org tree
+- --> `delegate_task` returns error: `Team 'engineering' not found`
+- --> Main agent may spawn the team first, then delegate
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Main as Main Agent
+    participant Handler as delegate_task handler
+    participant DB as SQLite
+    participant TC as TaskConsumer
+    participant Eng as Engineering Session
+
+    User->>Main: "Review the PR on auth module"
+    Main->>Main: list_teams() → picks "engineering"
+    Main->>Handler: delegate_task("engineering", task, "high")
+    Handler->>DB: Validate direct parent-child
+    alt Not direct child
+        DB-->>Handler: validation fails
+        Handler-->>Main: Error: not a child
+    else Valid
+        Handler->>DB: Enqueue task (type:delegate, priority:high)
+        Handler-->>Main: Task queued
+        TC->>DB: Dequeue task
+        TC->>Eng: handleMessage(task)
+        Eng->>Eng: Process task
+        alt Task succeeds
+            Eng-->>TC: Result
+            TC->>DB: Store result
+            TC->>Main: Notification via sourceChannelId
+        else Cannot handle
+            Eng->>Handler: escalate({message:"frontend issue"})
+            Handler->>DB: Enqueue escalation for Main
+            TC->>Main: Escalation notification
+            Main->>Main: Re-route to correct team
+        end
+    end
+```
+
+---
+
+## 3. Team Queries a Child (query_team -- synchronous)
+
+### Happy Path
+
+1. Parent team needs quick info -- calls `query_team("ops", "What's the current deployment status?")`
+2. `query_team` handler validates caller is direct parent of target (query-team.ts:58 checks parent-child, not ancestry)
+3. Calls `queryRunnerRef()` -- `handleMessage()` creates fresh session for ops with the query
+4. Ops session processes query synchronously (runs to completion within the parent's tool call)
+5. Response returned directly to parent as tool result (no task queue, no notification)
+
+### Failure: No Providers Configured / queryRunner Not Wired
+
+`queryRunnerRef` is undefined or providers not configured (query-team.ts:63)
+- --> Returns error: `providers not configured` (same error message for both cases)
+- --> Parent sees error, can retry after providers are configured and bootstrap completes
+
+### Failure: Empty Response
+
+Query completes but LLM produces no text (hits `max_turns` with only tool calls)
+- --> `queryRunner` returns empty string or throws
+- --> Parent receives error, can rephrase query or use `delegate_task` instead
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Parent as Parent Agent
+    participant Handler as query_team handler
+    participant DB as SQLite
+    participant Runner as queryRunnerRef
+    participant Ops as Ops Session
+
+    Parent->>Handler: query_team("ops", "deployment status?")
+    Handler->>DB: Validate direct parent-child
+    alt Not direct parent
+        Handler-->>Parent: Error: not authorized
+    else Valid
+        Handler->>Runner: queryRunnerRef()
+        alt Runner unavailable or no providers
+            Runner-->>Handler: undefined / error
+            Handler-->>Parent: Error: "providers not configured"
+        else Runner available
+            Runner->>Ops: handleMessage(query)
+            Ops->>Ops: Process query synchronously
+            Ops-->>Runner: Response text
+            Runner-->>Handler: Response
+            Handler-->>Parent: Direct tool result
+        end
+    end
+```
+
+---
+
+## 4. Trigger Fires a Task
+
+### Happy Path
+
+1. Schedule trigger "daily-report" fires at 9:00 AM (see [[Triggers#Execution Flow]])
+2. Engine checks: trigger is active, not rate-limited, event not deduplicated
+3. Trigger engine calls `delegateTask(team, task)` -- enqueues in `task_queue` (type: `trigger`, correlationId: `trigger:daily-report:<uuid>`)
+4. `TRIGGER_NOTIFY_INSTRUCTION` appended to task content by `task-consumer.ts`
+5. TaskConsumer dequeues -- fresh `handleMessage()` call processes task
+6. LLM includes `{"notify": true/false}` in response
+7. `parseLlmNotifyDecision()` extracts decision, `stripNotifyBlock()` cleans response
+8. If `notify: true` -- response routed to `sourceChannelId` (channel that created the trigger)
+9. If `notify: false` -- result stored in `task_queue` only (no channel notification)
+
+### Failure: Dedup Skip
+
+Event ID already processed within TTL window
+- --> Trigger does not fire; silently skipped (see [[Triggers#Execution Flow]])
+
+### Failure: Rate-Limit Skip
+
+Trigger source exceeded rate limit
+- --> Trigger does not fire; logged as rate-limited
+
+### Failure: Inactive Trigger
+
+Trigger is in `pending` or `disabled` state
+- --> Trigger does not fire; handler not registered in engine
+
+### Failure: Task Fails Consecutively
+
+Task fails -- trigger engine increments failure counter (see [[Triggers#Circuit Breaker]])
+- --> After N consecutive failures (`failure_threshold`, default 3) -- trigger auto-disabled
+- --> Logged as warning, can be re-enabled via `enable_trigger`
+
+### Failure: LLM Does Not Include Notify Decision
+
+Response has no `{"notify": ...}` block
+- --> Fail-safe: default to `notify: true` (never silently suppress)
+
+### Failure: No sourceChannelId
+
+Trigger has no `sourceChannelId` (e.g., trigger created without one)
+- --> Logged as error: `Task notification has no sourceChannelId -- cannot route` (index.ts:241)
+- --> Result stored but no notification sent
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Cron as Cron / Event Source
+    participant Engine as Trigger Engine
+    participant DB as SQLite
+    participant TC as TaskConsumer
+    participant Team as Team Session
+    participant Ch as Channel Adapter
+
+    Cron->>Engine: Timer fires "daily-report"
+    Engine->>Engine: Check: active? dedup? rate-limit?
+    alt Dedup/rate-limit/inactive
+        Engine-->>Engine: Skip (no task created)
+    else Passes checks
+        Engine->>DB: Enqueue task (type:trigger, correlationId)
+        TC->>DB: Dequeue task
+        Note over TC: Appends TRIGGER_NOTIFY_INSTRUCTION
+        TC->>Team: handleMessage(task + notify instruction)
+        Team->>Team: Process task
+        Team-->>TC: Response with {"notify": true/false}
+        TC->>TC: parseLlmNotifyDecision()
+        alt notify: true + sourceChannelId present
+            TC->>Ch: Route response to sourceChannelId
+        else notify: false
+            TC->>DB: Store result only
+        else No sourceChannelId
+            TC->>DB: Store result, log error
+        end
+    end
+```
+
+---
+
+## 5. Team Escalates to Parent
+
+### Happy Path
+
+1. Child team encounters issue outside its scope
+2. Calls `escalate({message: "Need database access for migration", reason: "no DB credentials"})`
+   (schema is `{message, reason?}` -- there is **no** `severity` field; see escalate.ts:14)
+3. `escalate` handler validates parent exists, generates escalation correlation ID
+4. Task enqueued for parent (type: `escalation`, priority: high)
+5. Parent session processes escalation, takes action (e.g., delegates to DB team)
+
+### Failure: Root Team Escalates
+
+`escalate` called by main (root) team -- error per escalate.ts:51
+- --> Root has no parent; should message user directly via channel adapter
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Child as Child Team
+    participant Handler as escalate handler
+    participant DB as SQLite
+    participant TC as TaskConsumer
+    participant Parent as Parent Team
+
+    Child->>Handler: escalate({message, reason?})
+    Handler->>DB: Look up parent of child
+    alt Root team (no parent)
+        DB-->>Handler: no parent found
+        Handler-->>Child: Error: root team cannot escalate
+    else Has parent
+        Handler->>DB: Enqueue escalation task (type:escalation, priority:high)
+        Handler-->>Child: Escalation sent
+        TC->>DB: Dequeue escalation
+        TC->>Parent: handleMessage(escalation)
+        Parent->>Parent: Decide action
+        Parent->>Parent: delegate_task to appropriate team
+    end
+```
+
+---
+
+## 6. Team Shuts Down (shutdown_team)
+
+### Happy Path
+
+1. Parent decides child team's work is done
+2. Calls `shutdown_team(name: "marketing-q4", cascade: false)`
+3. `shutdown_team` handler (see [[Organization-Tools#org-tools.ts]]):
+   - a. **Deletes** all `task_queue` rows for team (shutdown-team.ts:87 -- rows are DELETED via `removeByTeam`, not marked failed)
+   - b. Removes triggers for team (see [[Triggers#Per-Team Registry]])
+   - c. Removes team from org tree
+   - d. Terminates session
+   - e. Deletes team directory (`.run/teams/marketing-q4/`)
+4. Team data is gone. **The team name can be re-used** -- a fresh `spawn_team` with the same name creates a new team.
+
+### Failure: Cascade Shutdown with Active Children
+
+`cascade: true` -- shuts down team AND all descendants
+- --> Each descendant goes through the same shutdown sequence
+- --> Order: leaves first (deepest children), then upward
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Parent as Parent Agent
+    participant Handler as shutdown_team handler
+    participant DB as SQLite
+    participant FS as Filesystem
+    participant Session as Team Session
+
+    Parent->>Handler: shutdown_team("marketing-q4", cascade:false)
+    Handler->>DB: Delete task_queue rows (removeByTeam)
+    Handler->>DB: Remove triggers
+    Handler->>DB: Remove from org_tree
+    Handler->>Session: Terminate session
+    Handler->>FS: Delete .run/teams/marketing-q4/
+    Handler-->>Parent: Team shut down
+
+    Note over Parent: Name "marketing-q4" is now available for re-use
+```
+
+---
+
+## 7. Browser Automation (browser_navigate)
+
+### Happy Path
+
+1. Team calls `browser_navigate(url: "https://example.com/api/docs")`
+2. **Gate 1:** Check team has `browser:` config (browser-tools.ts:18)
+3. **Gate 2:** `validateBrowserUrl()` checks SSRF + domain allowlist (see [[Browser-Proxy#SSRF Protection]])
+4. `BrowserRelay.callTool()` forwards to `@playwright/mcp` child process
+5. `@playwright/mcp` navigates Chromium, returns result
+6. Result returned to team session
+
+### Failure: No browser: Config
+
+Team's `config.yaml` has no `browser:` section
+- --> Gate 1 fails (browser-tools.ts:18): returns `{success: false, error: "browser tools not enabled for this team"}`
+
+### Failure: BrowserRelay Unavailable
+
+`@playwright/mcp` not installed or init failed at startup
+- --> Browser tools not registered in tool set at all (conditional registration)
+- --> Model cannot invoke browser tools (they do not appear in `activeTools`)
+
+### Failure: SSRF Blocked
+
+URL points to private IP (e.g., `169.254.169.254` AWS metadata)
+- --> `validateBrowserUrl()` rejects immediately
+- --> Error: `URL blocked: private/reserved address`
+
+### Failure: Domain Not in Allowlist
+
+Team has `browser.allowed_domains`, URL hostname does not match
+- --> `validateBrowserUrl()` rejects
+- --> Error: `URL hostname not in allowed domains`
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Team as Team Session
+    participant BT as browser_navigate handler
+    participant Val as validateBrowserUrl
+    participant Relay as BrowserRelay
+    participant PW as @playwright/mcp
+
+    Team->>BT: browser_navigate("https://example.com/...")
+    BT->>BT: Gate 1: browser: config exists?
+    alt No browser config
+        BT-->>Team: Error: "browser tools not enabled"
+    else Config present
+        BT->>Val: validateBrowserUrl(url)
+        alt SSRF blocked
+            Val-->>BT: Rejected: private/reserved IP
+            BT-->>Team: Error: "URL blocked"
+        else Domain not in allowlist
+            Val-->>BT: Rejected: hostname not allowed
+            BT-->>Team: Error: "URL hostname not in allowed domains"
+        else URL valid
+            Val-->>BT: OK
+            BT->>Relay: callTool("browser_navigate", url)
+            alt Relay unavailable
+                Relay-->>BT: Error
+                BT-->>Team: Error: "BrowserRelay unavailable"
+            else Relay OK
+                Relay->>PW: Navigate Chromium
+                PW-->>Relay: Page result
+                Relay-->>BT: Result
+                BT-->>Team: Navigation result
+            end
+        end
+    end
+```
+
+---
+
+## 8. Trigger Lifecycle (create, enable, test, update)
+
+### Happy Path
+
+1. Parent agent calls `create_trigger(team: "ops", name: "daily-health", type: "schedule", config: {cron: "0 9 * * *"}, task: "Run health check")`
+2. Trigger created in `pending` state (see [[Triggers#Trigger State Machine]])
+3. Parent calls `test_trigger(team: "ops", trigger_name: "daily-health")` -- enqueues a one-shot task; returns `taskId` for tracking (does NOT return the task result directly)
+4. Parent checks task result via `get_status` -- then calls `enable_trigger(team: "ops", trigger_name: "daily-health")`
+5. Trigger moves to `active` state; handler registered in engine
+
+**Note:** `create_trigger` does NOT validate cron expressions at creation time (create-trigger.ts:31). Invalid cron expressions will fail at runtime when the trigger engine attempts to schedule the handler.
+
+### Failure: Trigger Name Not Slugified
+
+Name must match `/^[a-z0-9]+(-[a-z0-9]+)*$/` (create-trigger.ts:11)
+- --> Returns validation error with expected format
+
+### Failure: Invalid Cron at Runtime
+
+Cron expression is syntactically invalid -- `enable_trigger` sets state to `active` in SQLite before attempting handler registration (enable-trigger.ts:40). If `node-cron` rejects the expression at `schedule()` time (schedule.ts:18), the trigger is left in `active` state but without a running handler.
+- --> No automatic rollback to `pending` -- the trigger appears active but does not fire
+- --> Caller can use `disable_trigger` then fix the cron expression via `update_trigger`
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Parent as Parent Agent
+    participant CT as create_trigger
+    participant TT as test_trigger
+    participant ET as enable_trigger
+    participant DB as SQLite
+    participant Engine as Trigger Engine
+
+    Parent->>CT: create_trigger("ops", "daily-health", schedule, ...)
+    CT->>CT: Validate slug format
+    alt Invalid name
+        CT-->>Parent: Error: invalid trigger name
+    else Valid name
+        CT->>DB: Insert trigger (state: pending)
+        CT-->>Parent: Trigger created (pending)
+    end
+
+    Parent->>TT: test_trigger("ops", trigger_name: "daily-health")
+    TT->>DB: Enqueue one-shot task (type: trigger)
+    TT-->>Parent: {taskId} (track via get_status)
+
+    Parent->>ET: enable_trigger("ops", trigger_name: "daily-health")
+    ET->>DB: Set state: active
+    ET->>Engine: Register handler
+    ET-->>Parent: Trigger enabled
+```
+
+---
+
+## 9. Web Fetch (new in v4)
+
+### Happy Path
+
+1. Team calls `web_fetch(url: "https://api.example.com/status", method: "GET")`
+2. SSRF check via `validateBrowserUrl()` (same protection as browser tools; see [[Browser-Proxy#SSRF Protection]])
+3. Domain allowlist check against team's `browser.allowed_domains` (if configured)
+4. HTTP request made with configurable timeout
+5. Returns `{status, headers, body}` (body truncated at limit)
+
+### Failure: SSRF Blocked
+
+Same as `browser_navigate` -- private/reserved IPs blocked
+- --> `validateBrowserUrl()` rejects immediately
+- --> Error: `URL blocked: private/reserved address`
+
+### Failure: Timeout
+
+HTTP request exceeds timeout
+- --> Returns error with timeout information
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Team as Team Session
+    participant WF as web_fetch handler
+    participant Val as validateBrowserUrl
+    participant HTTP as HTTP Client
+
+    Team->>WF: web_fetch("https://api.example.com/status", "GET")
+    WF->>Val: validateBrowserUrl(url)
+    alt SSRF blocked
+        Val-->>WF: Rejected: private/reserved IP
+        WF-->>Team: Error: "URL blocked"
+    else Domain not in allowlist
+        Val-->>WF: Rejected: hostname not allowed
+        WF-->>Team: Error: "URL hostname not in allowed domains"
+    else URL valid
+        Val-->>WF: OK
+        WF->>HTTP: GET https://api.example.com/status
+        alt Timeout
+            HTTP-->>WF: Timeout error
+            WF-->>Team: Error: request timed out
+        else Success
+            HTTP-->>WF: {status, headers, body}
+            WF-->>Team: {status, headers, body}
+        end
+    end
+```
+
+---
+
+## Cross-References
+
+- [[Organization-Tools]] -- Tool definitions and guardrails
+- [[SDK-Integration]] -- Session engine and tool assembly
+- [[Triggers]] -- Trigger engine, circuit breaker, management tools
+- [[Browser-Proxy]] -- Browser automation, SSRF protection, web fetch
+- [[Durability-Recovery]] -- Crash recovery scenarios (recovery-specific, not operational)

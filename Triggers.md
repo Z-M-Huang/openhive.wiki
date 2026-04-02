@@ -1,6 +1,6 @@
 # Trigger Engine
 
-The Trigger Engine manages automated task dispatch via schedules, keyword detection, and message pattern matching. It uses a per-team keyed registry for dynamic add/replace/remove at runtime. Trigger configurations are stored in the SQLite `trigger_configs` table and managed exclusively via MCP tools.
+The Trigger Engine manages automated task dispatch via schedules, keyword detection, and message pattern matching. It uses a per-team keyed registry for dynamic add/replace/remove at runtime. Trigger configurations are stored in the SQLite `trigger_configs` table and managed via inline AI SDK tools.
 
 ## Trigger Types
 
@@ -12,35 +12,28 @@ The Trigger Engine manages automated task dispatch via schedules, keyword detect
 
 ## Trigger Management Tools
 
-Triggers are created and managed via 6 MCP tools in the Organization MCP Server. There is no file-based trigger configuration.
+Triggers are created and managed via 6 inline AI SDK tools (defined in trigger-tools.ts). There is no file-based trigger configuration.
 
 | Tool | Purpose | Who Can Call |
 |---|---|---|
 | `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?)` | Create a new trigger in `pending` state | Parent of target team |
-| `enable_trigger(team, name)` | Activate a pending or disabled trigger and register its handler | Parent of target team |
-| `disable_trigger(team, name)` | Deactivate a trigger and unregister its handler | Parent of target team |
+| `enable_trigger(team, trigger_name)` | Activate a pending or disabled trigger and register its handler | Parent of target team |
+| `disable_trigger(team, trigger_name)` | Deactivate a trigger and unregister its handler | Parent of target team |
 | `list_triggers(team)` | List all triggers and their states for a team | Parent of target team |
-| `test_trigger(team, name, max_turns?)` | Fire a trigger once for testing without changing its state | Parent of target team |
-| `update_trigger(team, name, config?, task?, max_turns?, failure_threshold?)` | Update trigger config, task, or settings without recreating | Parent of target team |
+| `test_trigger(team, trigger_name, max_turns?)` | Fire a trigger once for testing without changing its state. Returns `taskId`. | Parent of target team |
+| `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?)` | Update trigger config, task, or settings without recreating | Parent of target team |
 
 ### Trigger State Machine
 
 Triggers follow a three-state lifecycle:
 
-```
-create_trigger       enable_trigger
-    ┌──────┐       ┌──────────┐
-    │pending│──────>│  active  │
-    └──────┘       └──────────┘
-                     │       ^
-       disable_trigger│       │enable_trigger
-                     v       │
-                   ┌──────────┐
-                   │ disabled  │
-                   └──────────┘
-                     ^
-                     │ circuit breaker (auto)
-                     │
+```mermaid
+stateDiagram-v2
+    [*] --> pending : create_trigger
+    pending --> active : enable_trigger
+    active --> disabled : disable_trigger
+    disabled --> active : enable_trigger
+    active --> disabled : circuit breaker (auto)
 ```
 
 - **pending** — created but not yet firing. Must be explicitly enabled.
@@ -116,7 +109,7 @@ Each trigger has a configurable `failure_threshold` (default: 3). When a trigger
 4. `onTriggerDeactivated` callback notifies the system (logged as a warning)
 5. A success resets the failure counter to 0
 
-Disabled triggers can be re-enabled via the `enable_trigger` MCP tool.
+Disabled triggers can be re-enabled via the `enable_trigger` tool.
 
 ## Notification Routing & Policy
 
