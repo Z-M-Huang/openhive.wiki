@@ -55,6 +55,6 @@ No secret value ever appears in any log transport.
 
 In addition to the structured log system above, OpenHive maintains a separate **interaction audit store** in the `channel_interactions` SQLite table. This is not a logger transport — it is written directly via `interactionStore.log()` in `channel-handler-factory.ts` and `task-consumer.ts`.
 
-The interaction store records inbound user messages, outbound agent replies, and async task notifications with channel/team attribution. It has a **24-hour retention policy** enforced by a periodic cleanup interval (`cleanOlderThan()` in `index.ts`). Content snippets are capped at 2000 characters — this is not a full transcript store.
+The interaction store records inbound user messages, outbound agent replies, and async task notifications with channel/team attribution. With conversation threading, each record also includes a `topic_id` column for per-topic history filtering (see [[Conversation-Threading]]). It has a **24-hour retention policy** enforced by a periodic cleanup interval (`cleanOlderThan()` in `index.ts`). Content snippets are capped at 2000 characters — this is not a full transcript store.
 
 These records are queried at session start to inject recent conversation history into the system prompt, giving agents awareness of prior channel activity.

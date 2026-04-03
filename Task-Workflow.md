@@ -18,6 +18,7 @@ Understand before acting. Gather the context you need to do the job well.
 - What is the current state? Use `list_teams`, `get_status`, `list_triggers`, or read relevant files.
 - What constraints exist? Check your rules, scope, and available tools.
 - Is anything ambiguous? If the task is unclear, ask for clarification (interactive context) or query your parent (delegated context).
+- Are there existing skills for this task? If creating a new skill or trigger, search the skill repository (`search_skill_repository`) for existing patterns. Use matches ≥60% as starting points rather than generating from scratch. See [[Skill-Repository]].
 
 ### Phase 2: PLAN + EXPECTATION
 

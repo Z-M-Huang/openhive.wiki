@@ -420,3 +420,44 @@ Configuration files:
 - The workflow can be customized per team via team-rules overrides.
 - No phase state stored in SQLite.
 - If compliance proves insufficient, code enforcement can be added later.
+
+---
+
+### ADR-26: Online Skill Repository via Vercel Skills Ecosystem
+
+**Status:** Accepted
+
+**Context:** Teams bootstrap skills from scratch with no cross-team or cross-deployment reuse. Common patterns are reimplemented repeatedly. Meanwhile, the Vercel Skills ecosystem (skills.sh) has 269+ reusable skills with 91K+ installs across 40+ coding agents, including contributions from Vercel Labs, Anthropic, and the community.
+
+**Decision:** Integrate with the Vercel skills ecosystem as OpenHive's primary skill repository. Add `search_skill_repository` as an inline AI SDK tool that queries skills.sh for matching skills. Flow: understand user intent → search → if match ≥60% similarity, download the Vercel SKILL.md → tailor to OpenHive's skill format and user's specific needs → write locally → pre-assume works → test. Repository sources (skills.sh endpoint, curated GitHub repos) are pre-defined in the container, not user-configurable. Trust signals derived from ecosystem data: install counts, source reputation, GitHub stars.
+
+**Consequences:**
+- Leverages existing 269+ skills without building a custom registry
+- Cross-agent compatibility: skills contributed to the ecosystem benefit all 40+ supported agents
+- Format conversion needed: Vercel SKILL.md (simple name+description+markdown) → OpenHive skill format (Purpose, Steps, Inputs, Outputs, Error Handling). LLM handles this during tailoring.
+- Online dependency with graceful degradation (fall back to create from scratch)
+- No custom manifest schema to maintain — we consume the existing format
+- Vercel skills are coding-agent-focused; many may not be directly applicable to orchestration tasks. The 60% threshold and LLM judgment filter these.
+
+---
+
+### ADR-27: Topic-Based Conversation Threading
+
+**Status:** Accepted
+
+**Context:** Current architecture processes one message at a time per WebSocket (per-socket serialization). Second messages are rejected. Users cannot work on multiple topics concurrently or reply to specific ongoing conversations.
+
+**Decision:** Introduce topic-based threading:
+- **Classification**: Server-side only. At 0 active topics, the message always starts a new topic (no LLM needed). At 1 active topic, the main agent evaluates during normal processing whether the message continues the current topic or starts a new one (no separate classification step). At 2+ active topics, a lightweight LLM call classifies the message to an existing topic or creates a new one.
+- **Parallel sessions**: Each topic gets its own main agent `streamText()` session. Child teams are unaware of topics — tasks queue normally.
+- **Storage**: New `topics` SQLite table (id, channel_id, name, description, state, created_at, last_activity). `task_queue` and `channel_interactions` gain `topic_id` column.
+- **Protocol**: All server→client messages include `topic_id`. WebSocket carries interleaved responses (client demuxes by `topic_id`). New `topic_list` message type.
+- **Adapters**: WebSocket = multiplexed. Discord = native threads. CLI = topic-labeled output.
+- **Recovery**: Topics in SQLite; restart marks all sessions as `idle`; rehydrated on next message from `channel_interactions` history.
+
+**Consequences:**
+- Users can work on multiple topics without waiting
+- No latency added in common case (0-1 topics)
+- SQLite schema: +1 table, +2 columns
+- WebSocket clients must handle multiplexed responses
+- Child teams unaware of topics — tasks queue normally

@@ -13,21 +13,25 @@ sequenceDiagram
     participant User
     participant Adapter as Channel Adapter<br/>(WS / Discord / CLI)
     participant Router as ChannelRouter
-    participant Main as Main Agent Session
+    participant TC as TopicClassifier
+    participant Main as Main Agent Session<br/>(per-topic)
 
     User->>Adapter: Send message ({content: "..."})
     Adapter->>Router: onMessage(channelId, content)
     Router->>Router: Record channelId → adapter
-    Router->>Main: handleMessage(content, sourceChannelId)
-    Main->>Main: streamText() begins
-    Main-->>Adapter: {type: "ack"} (first assistant text)
+    Router->>TC: classify(content, activeTopics)
+    TC->>TC: 0 topics: new | 1: agent evaluates | 2+: LLM call
+    TC->>Main: handleMessage(content, sourceChannelId, topicId)
+    Main->>Main: streamText() begins (topic-scoped)
+    Main-->>Adapter: {type: "ack", topic_id: "t-abc123"} (first assistant text)
 ```
 
 1. User sends a message via WebSocket, Discord, or CLI
 2. The channel adapter receives it and forwards to the `ChannelRouter`
 3. The router records which adapter owns the `channelId` (for response routing)
-4. The message reaches the main agent's `handleMessage()` with the `sourceChannelId` attached
-5. The LLM begins processing; the **ack** is sent when the first assistant text appears (not before LLM execution)
+4. The `TopicClassifier` determines which topic the message belongs to (see [[Conversation-Threading]])
+5. The message reaches the per-topic main agent session's `handleMessage()` with `sourceChannelId` and `topicId` attached
+6. The LLM begins processing; the **ack** is sent when the first assistant text appears (not before LLM execution)
 
 For channel adapter details, see [[Channel-Adapters]]. For `sourceChannelId` threading, see [[Channel-Adapters#Notification Routing]].
 
@@ -357,9 +361,20 @@ sequenceDiagram
 
 ---
 
+## Topic-Aware Orchestration
+
+The multi-session orchestration (Phases 1-8) described above happens entirely within a single topic. With conversation threading enabled, multiple topics can be at different orchestration phases simultaneously — one topic might be in Phase 3 (delegation) while another is in Phase 1 (clarification).
+
+Each topic runs its own independent orchestration flow. The `TopicClassifier` routes incoming messages to the correct topic before orchestration begins. Child teams are unaware of topics — they receive tasks through the normal queue regardless of which topic initiated them.
+
+For the full topic classification, session management, and protocol details, see [[Conversation-Threading]].
+
+---
+
 ## Cross-References
 
 - [[Channel-Adapters]] — Message entry, progress streaming, notification routing
+- [[Conversation-Threading]] — Topic-based parallel sessions, classification, protocol
 - [[Task-Workflow]] — Single-session behavioral lifecycle (Discover → Plan → Act → Verify → Done)
 - [[Tool-Guidelines]] — Tool selection decision framework
 - [[Organization-Tools]] — Tool definitions, LLM-driven routing, task queue

@@ -151,6 +151,8 @@ When a team is first spawned, its `skills/` directory is empty. The team creates
 
 Skills are NOT pre-provisioned — the team generates them based on its configuration and purpose. This ensures skills are specific and relevant to the team's actual work.
 
+During bootstrap, teams can also use `search_skill_repository` to search the Vercel skills ecosystem for relevant patterns, using existing skills as starting points rather than generating everything from scratch. See [[Skill-Repository]].
+
 ---
 
 ## Skill Evolution
@@ -160,3 +162,11 @@ Skills evolve independently from agent definitions. Changing a skill's steps doe
 - A single skill improvement benefits all agents that use it
 - New agents can be created by combining existing skills
 - Skills can be versioned and reviewed through the same governance process as other rules
+
+## Skill Repository
+
+When creating skills, agents first search the Vercel skills ecosystem (skills.sh) for existing matches. Skills scoring ≥60% similarity to the desired capability are downloaded in Vercel SKILL.md format, then tailored by the LLM to OpenHive's skill format (Purpose, Steps, Inputs, Outputs, Error Handling) and the user's specific needs. The adapted skill is written to `skills/` like any locally created skill.
+
+This leverages an ecosystem of 269+ reusable skills across 40+ coding agents without requiring a custom registry. When no match is found or skills.sh is unreachable, skills are created from scratch as described above.
+
+For the full adoption flow, format conversion, trust signals, and the `search_skill_repository` tool, see [[Skill-Repository]].

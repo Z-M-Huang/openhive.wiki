@@ -18,6 +18,7 @@ Rules are the primary mechanism for defining and evolving agent behavior in Open
 **Sub-pages:**
 
 - [[Skills]] -- Modular, reusable procedures (HOW to perform tasks)
+- [[Skill-Repository]] -- Online skill discovery via Vercel skills ecosystem
 - [[Subagents]] -- Agent identity definitions (WHO does the work)
 - [[Self-Evolution]] -- Rule governance, modification permissions, and self-improvement protocol
 

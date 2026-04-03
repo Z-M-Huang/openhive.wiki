@@ -31,4 +31,6 @@ See [[Architecture]] for the full technical reference.
 | [[Rules-Architecture]] | Rule format, cascade, governance, skills, self-evolution |
 | [[Architecture-Decisions]] | ADR log — every design decision with rationale |
 | [[Request-Processing]] | How user requests flow through multi-session orchestration |
+| [[Skill-Repository]] | Online skill discovery via Vercel skills ecosystem |
+| [[Conversation-Threading]] | Topic-based parallel conversations with server-side classification |
 | [[Scenarios]] | End-to-end operational walkthroughs |

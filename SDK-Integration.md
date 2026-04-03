@@ -10,7 +10,7 @@ const result = await streamText({
   system: buildRuleCascade(teamName, ancestors, runDir, dataDir, systemRulesDir)
            + "\n" + loadSkillsContent(runDir, teamName),  // skills/*.md appended
   messages: [{ role: 'user', content: task }],
-  tools: { ...builtinTools, ...orgTools, ...triggerTools, ...browserTools, ...webFetchTool, ...subagentTools, ...externalMcpTools },
+  tools: { ...builtinTools, ...orgTools, ...triggerTools, ...browserTools, ...webFetchTool, ...skillRepoTools, ...subagentTools, ...externalMcpTools },
   activeTools: resolveActiveTools(allToolNames, teamConfig.allowed_tools),
   maxSteps: teamConfig.maxTurns || 50,
   onStepFinish({ stepType, text, toolCalls }) {
@@ -26,6 +26,7 @@ const result = await streamText({
 | `streamText()` | AI SDK 6 streaming text generation with automatic tool loop |
 | `activeTools` | Deny-by-default enforcement. Only tools matching `config.yaml` `allowed_tools` are active. Replaces the old `canUseTool` callback. |
 | Built-in tools | Read, Write, Edit, Glob, Grep, Bash — defined via `tool()` with inline guards (workspace boundary, governance, credential write protection, audit logging) |
+| Skill repo tools | `search_skill_repository` — searches Vercel skills ecosystem (skills.sh) for reusable skills. See [[Skill-Repository]]. |
 | Org tools | `buildOrgTools(ctx)` — 10 organization tools (spawn_team, delegate_task, etc.) defined inline via `tool()`. See [[Organization-Tools#Tool Categories]]. |
 | Trigger tools | `buildTriggerTools(ctx)` — 6 trigger management tools defined inline. See [[Triggers#Trigger Management Tools]]. |
 | Browser tools | `buildBrowserTools(ctx)` — 8 browser automation tools calling BrowserRelay directly. Conditionally included when `@playwright/mcp` is available. |
@@ -157,6 +158,12 @@ The rule cascade, skill content, and tool definitions are deterministic for a gi
 Tool definitions are sorted alphabetically by key within each partition (org, trigger, browser) to ensure the serialized tool block is identical across sessions, further improving cache stability.
 
 For the user-facing explanation of prompt caching, see [[Rules-Architecture#Prompt Cache Boundary]].
+
+## Per-Topic Sessions
+
+With conversation threading enabled, the main agent can have multiple concurrent `streamText()` sessions — one per active topic. This relaxes the "one session per team" constraint for the main agent only. Child teams remain unaffected: they have one session per team and receive tasks through the normal queue regardless of which topic initiated the work.
+
+Each topic session shares the same system prompt (rules, skills) but maintains a separate conversation history filtered by `topic_id` from the `channel_interactions` store. For the full topic lifecycle and classification details, see [[Conversation-Threading]].
 
 ## Subagents
 

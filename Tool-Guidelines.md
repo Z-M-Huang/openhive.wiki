@@ -58,6 +58,12 @@ Browser tools require the team to have `browser:` config. Use `browser_navigate(
 
 For SSRF protection and domain allowlists, see [[Browser-Proxy]].
 
+### Skill Repository
+
+When creating a new skill or trigger, search the Vercel skills ecosystem first: understand what the user needs → call `search_skill_repository` → present matches ≥60% with trust signals (install counts, source reputation) → user picks a match or says "create from scratch" → download the SKILL.md → tailor to OpenHive format and user's specific needs → test. If skills.sh is unreachable, create from scratch without blocking.
+
+For the full adoption flow and trust signals, see [[Skill-Repository]].
+
 ### Communication Patterns
 
 - **Parent to child:** `delegate_task()`, `query_team()`, `send_message()`

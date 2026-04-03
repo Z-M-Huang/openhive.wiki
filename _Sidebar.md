@@ -11,6 +11,7 @@
 - [[Isolation-Model]]
 - [[Request-Processing]]
 - [[Channel-Adapters]]
+- [[Conversation-Threading]]
 - [[Browser-Proxy]]
 - [[Triggers]]
 - [[Logging]]
@@ -22,6 +23,7 @@
 - [[Tool-Guidelines]]
 - [[Task-Workflow]]
 - [[Skills]]
+- [[Skill-Repository]]
 - [[Subagents]]
 - [[Self-Evolution]]
 

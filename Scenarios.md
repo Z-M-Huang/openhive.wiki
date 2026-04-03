@@ -546,6 +546,105 @@ sequenceDiagram
 
 ---
 
+## 10. User Creates a Skill via Repository Search (`search_skill_repository`)
+
+### Happy Path
+
+1. User messages: "Create a skill for frontend code review"
+2. Main agent understands the intent: a reusable code review procedure for the engineering team
+3. Agent calls `search_skill_repository("frontend code review best practices")`
+4. Repository returns two matches:
+   - "frontend-design" from anthropics/skills (222K installs, 78% match)
+   - "code-review-guidelines" from community (12K installs, 85% match)
+5. Agent presents both to user with install counts, sources, and match scores
+6. User picks "code-review-guidelines" (higher match score)
+7. Agent downloads the SKILL.md content from the GitHub source
+8. Agent tailors: reads the Vercel SKILL.md, converts to OpenHive format (Purpose, Steps, Inputs, Outputs, Error Handling), adds team-specific review checklist, adapts to team's tech stack
+9. Agent writes the adapted skill to `.run/teams/engineering/skills/code-review.md`
+10. Agent reports: "Created code-review skill for engineering team, adapted from community/code-review-guidelines (85% match, 12K installs)"
+
+### Failure: No Match Above 60%
+
+`search_skill_repository` returns no results ≥60%. Agent creates the skill from scratch per [[Skills#Initial Skill Creation]] — analyzes the team's purpose and generates a custom skill file.
+
+### Failure: skills.sh Unreachable
+
+Network error when querying skills.sh. Agent logs warning and creates the skill from scratch. Never blocks.
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Main as Main Agent
+    participant Repo as skills.sh
+    participant FS as Filesystem
+
+    User->>Main: "Create a skill for frontend code review"
+    Main->>Main: Understand intent
+    Main->>Repo: search_skill_repository("frontend code review")
+    Repo-->>Main: [{name: "code-review-guidelines", match: 85%, installs: 12K}]
+    Main->>User: "Found 'code-review-guidelines' (85% match, 12K installs). Use this?"
+    User->>Main: "Yes"
+    Main->>Repo: Download SKILL.md content
+    Repo-->>Main: Raw SKILL.md markdown
+    Main->>Main: Tailor to OpenHive format + team context
+    Main->>FS: Write .run/teams/engineering/skills/code-review.md
+    Main->>User: "Created code-review skill, adapted from community source"
+```
+
+---
+
+## 11. User Starts a New Topic While Assistant is Busy (Conversation Threading)
+
+### Happy Path
+
+1. User sends: "Add 2FA to the login page"
+   - 0 active topics → new topic-1 ("Add 2FA") created automatically, no classification needed
+   - Main agent begins working: researching auth libraries, delegating to engineering team
+2. While topic-1 is processing, user sends: "What's the deploy status?"
+   - 1 active topic → main agent evaluates during processing and recognizes this is unrelated to 2FA
+   - New topic-2 ("Deploy status") created automatically
+   - Topic-2 session starts in parallel
+3. Topic-2 responds quickly: "Last deploy was 2 hours ago, all green"
+   - Response arrives with `topic_id: "t-def456"`, `topic_name: "Deploy status"`
+4. Topic-1 continues working in the background
+5. User sends: "Use WebAuthn instead of TOTP"
+   - 2 active topics → lightweight LLM classification call
+   - Classified to topic-1 ("Add 2FA") based on semantic match
+   - Topic-1 session receives the message and adjusts approach
+
+### Failure: Misclassification
+
+User's message is routed to the wrong topic. The response doesn't match context. User clarifies: "@Add 2FA: I meant WebAuthn for the 2FA feature" — explicit topic targeting overrides classification.
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant TC as TopicClassifier
+    participant T1 as Topic-1: Add 2FA
+    participant T2 as Topic-2: Deploy Status
+
+    User->>TC: "Add 2FA to the login page"
+    Note over TC: 0 topics → new
+    TC->>T1: Create topic, handleMessage()
+    T1->>T1: Researching, delegating...
+
+    User->>TC: "What's the deploy status?"
+    Note over TC: 1 topic → agent evaluates → unrelated → new
+    TC->>T2: Create topic, handleMessage()
+    T2-->>User: "Last deploy 2h ago, all green" [topic: Deploy Status]
+
+    User->>TC: "Use WebAuthn instead of TOTP"
+    Note over TC: 2 topics → LLM call → matches "Add 2FA"
+    TC->>T1: Route to existing topic
+    T1-->>User: "Switching to WebAuthn..." [topic: Add 2FA]
+```
+
+---
+
 ## Cross-References
 
 - [[Organization-Tools]] -- Tool definitions and guardrails
@@ -553,3 +652,5 @@ sequenceDiagram
 - [[Triggers]] -- Trigger engine, circuit breaker, management tools
 - [[Browser-Proxy]] -- Browser automation, SSRF protection, web fetch
 - [[Durability-Recovery]] -- Crash recovery scenarios (recovery-specific, not operational)
+- [[Skill-Repository]] -- Online skill discovery via Vercel skills ecosystem
+- [[Conversation-Threading]] -- Topic-based parallel conversations

@@ -34,14 +34,17 @@ graph TB
         subgraph process["Main Process (TypeScript)"]
             bootstrap["Bootstrap"]
             channels["Channel Adapters<br/>WebSocket / Discord / CLI"]
+            classifier["TopicClassifier<br/>(0 topics: skip, 1: agent evaluates,<br/>2+: lightweight LLM)"]
             orgtools["Organization Tools (Inline)<br/>(Control Plane)"]
+            skillrepo["Skill Repo Tool<br/>search_skill_repository"]
             hooks["Tool Guards + withAudit() Wrappers"]
             triggers["Trigger Engine"]
-            sqlite["SQLite State Store"]
+            sqlite["SQLite State Store<br/>(10 tables incl. topics)"]
         end
 
         subgraph sessions["Agent Sessions (streamText() calls)"]
-            main["Main Agent Session<br/>cwd: .run/teams/main<br/>MCP: org"]
+            main1["Main Agent Session — Topic 1<br/>cwd: .run/teams/main"]
+            main2["Main Agent Session — Topic 2<br/>cwd: .run/teams/main"]
 
             eng["Engineering Session<br/>cwd: .run/teams/engineering<br/>MCP: org"]
 
@@ -55,20 +58,24 @@ graph TB
         bootstrap --> triggers
         bootstrap --> hooks
 
-        channels --> main
-        orgtools --> main
+        channels --> classifier
+        classifier --> main1
+        classifier --> main2
+        orgtools --> main1
+        orgtools --> main2
         orgtools --> eng
         orgtools --> ops
         orgtools --> fe
         triggers --> orgtools
         orgtools --> sqlite
+        skillrepo --> orgtools
 
-        main -->|"spawn_team / delegate_task"| eng
-        main -->|"spawn_team / delegate_task"| ops
+        main1 -->|"spawn_team / delegate_task"| eng
+        main1 -->|"spawn_team / delegate_task"| ops
         eng -->|"spawn_team / delegate_task"| fe
-        eng -->|"escalate"| main
+        eng -->|"escalate"| main1
         fe -->|"escalate"| eng
-        ops -->|"escalate"| main
+        ops -->|"escalate"| main1
     end
 
     users["Users"] --> channels
@@ -231,7 +238,10 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | `sessions/ai-engine.ts` + `provider-registry.ts` | ~250 | AI SDK streamText() runner, multi-provider registry |
 | `sessions/tools/` (6 tools + guards + audit) | ~400 | Built-in Read/Write/Edit/Glob/Grep/Bash tools with inline security guards |
 | `sessions/skill-loader.ts` + `subagent-factory.ts` + `prompt-builder.ts` | ~250 | Load skills/*.md, create subagent tool definitions, assemble system prompt |
-| State persistence (SQLite + Drizzle ORM) | ~300 | 9 tables: org_tree, scope_keywords, task_queue, trigger_dedup, team_status, log_entries, escalation_correlations, trigger_configs, channel_interactions |
+| State persistence (SQLite + Drizzle ORM) | ~300 | 10 tables: org_tree, scope_keywords, task_queue, trigger_dedup, team_status, log_entries, escalation_correlations, trigger_configs, channel_interactions, topics |
+| `sessions/tools/skill-repo-tool.ts` | ~120 | `search_skill_repository` tool: queries Vercel skills ecosystem (skills.sh) for matching skills (see [[Skill-Repository]]) |
+| `topic-classifier.ts` | ~100 | Server-side topic classification for conversation threading (see [[Conversation-Threading]]) |
+| `topic-registry.ts` | ~80 | Topic lifecycle management, state transitions, SQLite persistence (see [[Conversation-Threading]]) |
 | Credential scrubbing + secrets | ~150 | `scrubSecrets()` + `scrubCredentialsFromContent()` in credential-scrubber.ts, `SecretString` class |
 | System rules: `tool-guidelines.md` | ~80 | LLM decision framework for tool selection (see [[Tool-Guidelines]]) |
 | System rules: `task-workflow.md` | ~60 | Structured task lifecycle phases (see [[Task-Workflow]]) |
@@ -282,7 +292,7 @@ src/
 │   └── handlers/                  # schedule.ts, keyword.ts, message.ts
 ├── storage/
 │   ├── database.ts                # better-sqlite3 + Drizzle ORM setup
-│   ├── schema.ts                  # 9 SQLite table definitions
+│   ├── schema.ts                  # 10 SQLite table definitions (includes topics table for conversation threading)
 │   └── stores/                    # OrgStore, TaskQueueStore, TriggerStore, TriggerConfigStore,
 │                                  # LogStore, EscalationStore, MemoryStore, InteractionStore
 ├── config/
@@ -325,3 +335,5 @@ Guards are implemented as inline wrappers inside each tool's `execute()` functio
 | Workflow durability | SQLite for state, filesystem for memory | Task queues, org tree, dedup state in SQLite. Memory on disk. AI SDK sessions are disposable. |
 | Scheduling | Trigger Engine (not bare cron) | Formal system with schedule/message/keyword types, dedup, rate limiting, circuit breaker. SQLite-backed via `trigger_configs` table. |
 | Session engine | Vercel AI SDK 6 (`ai@^6`) | Multi-provider support, explicit tool control via `tool()`, `@ai-sdk/mcp` for external MCP servers only, subagents via `generateText()`. |
+| Skill discovery | Vercel skills ecosystem integration (ADR-26) | Search skills.sh → download SKILL.md → tailor to OpenHive format → test. See [[Skill-Repository]]. |
+| Conversation threading | Topic-based parallel sessions (ADR-27) | Server-side classification, per-topic `streamText()`, WebSocket multiplexing. See [[Conversation-Threading]]. |

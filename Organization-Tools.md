@@ -97,6 +97,14 @@ For SSRF protection, domain allowlist, and BrowserRelay lifecycle, see [[Browser
 
 For the canonical specification, see [[Browser-Proxy#Web Fetch Tool]].
 
+### skill-repo-tool.ts
+
+| Tool | Purpose | Enforcement |
+|------|---------|-------------|
+| `search_skill_repository(query, filters?)` | Search the Vercel skills ecosystem (skills.sh) for skills matching a natural language description. Returns matches with install counts, source reputation, and match scores. Only matches ≥60% are returned. | Opt-in via `allowed_tools`. Read-only (no side effects). Sources pre-defined in container. |
+
+For the full adoption flow, format conversion, and trust signals, see [[Skill-Repository]].
+
 ## Guardrails
 
 | Guardrail | Enforced In | Implementation |

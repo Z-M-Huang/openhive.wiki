@@ -97,6 +97,8 @@ Skills evolve through the same detect-propose-validate-apply-monitor cycle. An a
 
 Because skills are separate from agent identity, a skill revision benefits all agents that reference it without requiring changes to their subagent definitions.
 
+> When revising a skill, search the skill repository for updated or alternative patterns that may have been contributed to the Vercel skills ecosystem since the skill was last modified. See [[Skill-Repository]].
+
 ### Constraints on Self-Evolution
 
 - Agents cannot bypass governance guards. The guards are code-enforced (TypeScript inline in each tool's execute()), not rule-enforced.

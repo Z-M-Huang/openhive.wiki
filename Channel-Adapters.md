@@ -12,7 +12,7 @@ Channel adapters connect external messaging systems to OpenHive. Each adapter im
 
 ## WebSocket Protocol
 
-The WebSocket adapter (`/ws`) uses a progressive response protocol with four message types:
+The WebSocket adapter (`/ws`) uses a progressive response protocol with six message types:
 
 ### Message Types
 
@@ -23,6 +23,7 @@ The WebSocket adapter (`/ws`) uses a progressive response protocol with four mes
 | `response` | Server → Client | Final response with full content |
 | `notification` | Server → Client | Task completion notification (async) |
 | `error` | Server → Client | Error message |
+| `topic_list` | Server → Client | Active topics for the channel (see [[Conversation-Threading]]) |
 
 ### Request/Response Flow
 
@@ -47,33 +48,43 @@ sequenceDiagram
 
 **Server → Client (ack):**
 ```json
-{"type": "ack", "content": "I'll start working on the login page..."}
+{"type": "ack", "content": "I'll start working on the login page...", "topic_id": "t-abc123", "topic_name": "Login page"}
 ```
 
 **Server → Client (response):**
 ```json
-{"type": "response", "content": "Login page complete. Created src/login.tsx..."}
+{"type": "response", "content": "Login page complete. Created src/login.tsx...", "topic_id": "t-abc123", "topic_name": "Login page"}
 ```
 
 **Server → Client (notification):**
 ```json
-{"type": "notification", "content": "[engineering] Task completed: Build login page\n\nResult: ..."}
+{"type": "notification", "content": "[engineering] Task completed: Build login page\n\nResult: ...", "topic_id": "t-abc123", "topic_name": "Login page"}
 ```
 
 **Server → Client (error):**
 ```json
-{"type": "error", "error": "OpenHive is not configured yet..."}
+{"type": "error", "error": "OpenHive is not configured yet...", "topic_id": null, "topic_name": null}
 ```
 
-### Per-Socket Serialization
+### Topic-Aware Routing
 
-Each WebSocket connection processes one message at a time. If a second message arrives while the first is being processed, it is rejected with an error:
+Each WebSocket connection supports multiple concurrent topics. When a message arrives, the server classifies it to a topic (see [[Conversation-Threading]]) and routes it to the appropriate per-topic session. Multiple topics can be processed in parallel on the same connection.
+
+All server→client messages include `topic_id` and `topic_name` fields:
 
 ```json
-{"type": "error", "content": "A request is already being processed on this connection. Please wait for the current response to complete."}
+{"type": "response", "content": "...", "topic_id": "t-abc123", "topic_name": "Add 2FA"}
 ```
 
-This prevents race conditions in session management. Clients should wait for a `response` or `error` before sending the next message.
+A new `topic_list` message type lets clients query active topics:
+
+```json
+{"type": "topic_list", "topics": [{"id": "t-abc123", "name": "Add 2FA", "state": "active"}, {"id": "t-def456", "name": "Deploy status", "state": "idle"}]}
+```
+
+Clients send messages unchanged (`{content: "..."}`) — the server handles classification. Responses from different topics interleave on the wire; the client demultiplexes by `topic_id`.
+
+**Same-topic serialization.** Within a single topic, messages are still processed one at a time — a second message to the same topic while the first is processing will be queued. Parallelism is between different topics, not within a single topic.
 
 ## Channel Router
 
@@ -88,7 +99,8 @@ The `ChannelRouter` sits between adapters and the message handler:
 
 Task completion notifications are routed to the originating channel:
 
-- **With `sourceChannelId`**: notification sent only to that channel via `ChannelRouter.sendResponse`, with fallback to direct adapter routing for WS/Discord channels
+- **With `sourceChannelId` + `topicId`**: notification routed to the originating channel and topic. The `topicId` allows the client to associate the notification with the correct conversation thread.
+- **With `sourceChannelId` only** (no `topicId`): notification sent to the channel without topic context (legacy behavior, triggers without conversational context).
 - **Without `sourceChannelId`** (null): **error** — logged as a bug. Every task must have a `sourceChannelId`. There is no broadcast fallback.
 
 The `sourceChannelId` is threaded through the entire request chain: WS header `X-Source-Channel` → MCP handler → `scopeQueue()` → task DB `options` JSON → task-consumer → child session. For `query_team` (synchronous), the `sourceChannelId` is forwarded through the `TeamQueryRunner` to the child session.
@@ -98,6 +110,8 @@ The `sourceChannelId` is threaded through the entire request chain: WS header `X
 The `ChannelRouter` wraps each `adapter.connect()` call in a try-catch. If one adapter fails to connect (e.g., Discord timeout due to network issues), the router continues starting the remaining adapters. Failed adapters are removed from the active set so `getConnectedCount()` remains accurate. The server continues operating with the available adapters.
 
 ## Discord Adapter
+
+When conversation threading is active, topics map to Discord native threads. A new topic creates a new thread in the watched channel; follow-up messages to that topic are sent within the thread. See [[Conversation-Threading#Channel Protocol]].
 
 The Discord adapter connects via Discord.js and supports:
 
@@ -115,7 +129,7 @@ discord:
 
 ## CLI Adapter
 
-The CLI adapter reads from stdin and writes to stdout. It uses a fixed channel ID of `cli` and is enabled when no other adapters are configured (or via config).
+The CLI adapter reads from stdin and writes to stdout. It uses a fixed channel ID of `cli` and is enabled when no other adapters are configured (or via config). When multiple topics are active, output is prefixed with `[topic-name]` to distinguish responses. Users can optionally prefix input with `@topic-name:` to target a specific topic. See [[Conversation-Threading#Channel Protocol]].
 
 ## Interaction Logging
 

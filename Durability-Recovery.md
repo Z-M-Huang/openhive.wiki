@@ -10,7 +10,8 @@
 | Trigger dedup state (event IDs, TTLs) | SQLite `trigger_dedup` | Prevent duplicate processing |
 | Trigger configurations (state, circuit breaker) | SQLite `trigger_configs` | Restore active triggers on restart |
 | Escalation correlation IDs | SQLite `escalation_correlations` | Track cross-team workflows |
-| Channel interactions (message log) | SQLite `channel_interactions` | Audit trail of channel I/O. Stores direction, channelId, userId/teamId, contentSnippet (2000 char cap), contentLength, createdAt. 24-hour retention enforced by periodic cleanup via `cleanOlderThan()`. |
+| Channel interactions (message log) | SQLite `channel_interactions` | Audit trail of channel I/O. Stores direction, channelId, userId/teamId, contentSnippet (2000 char cap), contentLength, topicId, createdAt. 24-hour retention enforced by periodic cleanup via `cleanOlderThan()`. |
+| Topics (conversation threads) | SQLite `topics` | Topic names, state (active/idle/done), channel mapping. Used to rehydrate topic sessions after restart. See [[Conversation-Threading]]. |
 
 ## What Is Removed on `shutdown_team`
 
@@ -38,7 +39,8 @@ flowchart TD
     A[Container starts] --> B[Bootstrap loads config]
     B --> C[Load org tree from SQLite]
     C --> D[Reset running tasks to pending]
-    D --> E[Start main agent]
+    D --> D2[Mark all topic sessions as idle]
+    D2 --> E[Start main agent]
     E --> F[Resume trigger engine]
     F --> G[Pending tasks picked up on demand]
     G --> H
@@ -49,10 +51,11 @@ flowchart TD
 On restart:
 1. Load org tree from SQLite (who are the teams, what are the parent-child relationships)
 2. `startup-recovery.ts` resets any `running` tasks back to `pending` and identifies teams with pending work
-3. Pending tasks are picked up by normal task processing as new messages arrive or triggers fire (sessions are spawned on demand, not eagerly re-created)
-4. Memory files provide context continuity across fresh sessions
-5. Load active triggers from SQLite `trigger_configs` table via `triggerEngine.loadFromStore()`
-6. Resume the Trigger Engine (schedule handlers start firing)
+3. Mark all topic sessions as `idle` in the `topics` table. Topic sessions are disposable — metadata (name, state, channel mapping) survives in SQLite, but in-memory sessions are lost. The next message to a topic rehydrates it with conversation history from `channel_interactions` filtered by `topic_id`. See [[Conversation-Threading]].
+4. Pending tasks are picked up by normal task processing as new messages arrive or triggers fire (sessions are spawned on demand, not eagerly re-created)
+5. Memory files provide context continuity across fresh sessions
+6. Load active triggers from SQLite `trigger_configs` table via `triggerEngine.loadFromStore()`
+7. Resume the Trigger Engine (schedule handlers start firing)
 
 ## Crash During Task Execution
 
