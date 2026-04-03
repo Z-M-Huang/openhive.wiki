@@ -2,7 +2,7 @@
 
 Organization tools are inline AI SDK `tool()` definitions that execute in-process alongside the agent session. They are the control plane for team orchestration -- managing the org tree, task routing, escalation, and team lifecycle.
 
-In v4, these tools replace the v3 Org-MCP HTTP server. There is no serialization, no HTTP transport, no separate process. Each tool's `execute()` function runs directly in the session's Node.js process with full access to shared stores via closure.
+In v4, these tools replace the v3 handlers HTTP server. There is no serialization, no HTTP transport, no separate process. Each tool's `execute()` function runs directly in the session's Node.js process with full access to shared stores via closure.
 
 ## OrgToolContext
 
@@ -28,7 +28,7 @@ The closure pattern: `buildOrgTools(ctx: OrgToolContext)` returns a record of `t
 
 ### v3 call path (removed)
 ```
-session → MCP HTTP client → HTTP/JSON-RPC → Org-MCP Server → handler(input, callerId) → stores
+session → MCP HTTP client → HTTP/JSON-RPC → handlers Server → handler(input, callerId) → stores
 ```
 ~597 lines of transport code: HTTP server setup, JSON-RPC parsing, client configuration, health checks.
 

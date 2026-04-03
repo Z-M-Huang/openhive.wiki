@@ -269,7 +269,7 @@ src/
 │       ├── url-validator.ts       # SSRF protection + domain allowlist validation
 │       ├── guards.ts              # Shared guard functions (assertCallerIsParent, assertBrowserEnabled)
 │       └── active-tools.ts        # Extracted resolveActiveTools() utility
-├── org-mcp/
+├── handlers/
 │   └── tools/                     # Handler logic (preserved): spawn-team, delegate-task,
 │       │                          # query-team, shutdown-team, create-trigger,
 │       │                          # enable-trigger, disable-trigger, list-triggers,
