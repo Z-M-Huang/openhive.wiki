@@ -6,7 +6,9 @@
 |---|---|---|
 | Org tree (parent-child relationships) | SQLite `org_tree` | Rebuild hierarchy on restart |
 | Task queues (status, priority, correlation IDs) | SQLite `task_queue` | Resume pending work |
-| Team status (active/idle/shutdown) | SQLite `team_status` | Know which teams to re-spawn. Cleaned up on `shutdown_team`. |
+| Team status (active/idle/shutdown) | SQLite `team_status` | Know which teams to re-spawn. Cleaned up on `shutdown_team`. `bootstrapped` column tracks bootstrap completion. |
+| Memory entries | SQLite `memories` | Persistent team memory (identity, lessons, decisions, context, references, historical). See [[Memory-System]]. |
+| Memory search index | SQLite `memory_chunks` + `memory_chunks_fts` + `embedding_cache` | Derived from `memories.content` for hybrid search. |
 | Trigger dedup state (event IDs, TTLs) | SQLite `trigger_dedup` | Prevent duplicate processing |
 | Trigger configurations (state, circuit breaker) | SQLite `trigger_configs` | Restore active triggers on restart |
 | Escalation correlation IDs | SQLite `escalation_correlations` | Track cross-team workflows |
@@ -17,11 +19,12 @@
 
 When a team is shut down, **all** its team-scoped data is permanently deleted:
 - `org_tree`, `scope_keywords`, `team_status` rows
+- `memories`, `memory_chunks` rows (and associated FTS/embedding entries)
 - `trigger_configs` rows (and in-memory trigger handlers)
 - `task_queue` rows (pending, running, and completed)
 - `escalation_correlations` rows (both source and target directions)
 - `channel_interactions` rows
-- `.run/teams/{name}/` directory (config, memory, skills, rules)
+- `.run/teams/{name}/` directory (config, rules, skills, subagents)
 
 System-global tables (`trigger_dedup`, `log_entries`) are **not** affected by team shutdown.
 
@@ -53,7 +56,7 @@ On restart:
 2. `startup-recovery.ts` resets any `running` tasks back to `pending` and identifies teams with pending work
 3. Mark all topic sessions as `idle` in the `topics` table. Topic sessions are disposable — metadata (name, state, channel mapping) survives in SQLite, but in-memory sessions are lost. The next message to a topic rehydrates it with conversation history from `channel_interactions` filtered by `topic_id`. See [[Conversation-Threading]].
 4. Pending tasks are picked up by normal task processing as new messages arrive or triggers fire (sessions are spawned on demand, not eagerly re-created)
-5. Memory files provide context continuity across fresh sessions
+5. Memory entries in SQLite provide context continuity across fresh sessions
 6. Load active triggers from SQLite `trigger_configs` table via `triggerEngine.loadFromStore()`
 7. Resume the Trigger Engine (schedule handlers start firing)
 
@@ -64,7 +67,7 @@ If a session dies mid-task (container restart, OOM kill, unexpected exception, e
 1. **Session is lost.** The SDK `query()` session is disposable -- there is nothing to resume.
 2. **Recovery runs at startup.** `startup-recovery.ts` scans the `task_queue` table and resets any tasks with status `running` back to `pending` (startup-recovery.ts:42). There is no runtime session-loss detection or health check -- recovery is startup-only.
 3. **Pending tasks re-dispatched.** The normal restart recovery flow (see above) re-spawns team sessions and feeds them the now-pending tasks.
-4. **Memory provides continuity.** The team's per-team memory files give the fresh session context from before the crash.
+4. **Memory provides continuity.** The team's memory entries in SQLite give the fresh session context from before the crash.
 
 ```mermaid
 flowchart TD
@@ -72,7 +75,7 @@ flowchart TD
     B --> C[Container restarts]
     C --> D["startup-recovery.ts:<br/>UPDATE task_queue SET status='pending'<br/>WHERE status='running'"]
     D --> E[Normal restart recovery:<br/>re-spawn sessions, feed pending tasks]
-    E --> F[Memory files provide pre-crash context]
+    E --> F[Memory entries in SQLite provide pre-crash context]
 ```
 
 **No manual intervention is required.** The only observable effect is that the task restarts from the beginning (not from a mid-task checkpoint). Tasks that were `running` at crash time are retried as `pending` on the next startup.

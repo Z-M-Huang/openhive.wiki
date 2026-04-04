@@ -158,20 +158,17 @@ These rules are bundled at image build time. They cannot be changed without rebu
 
 ```
 .run/                                    # Docker volume: openhive-run:/app/.run
-├── openhive.db                          # SQLite state store (task queues, org tree, dedup, trigger configs)
+├── openhive.db                          # SQLite state store (task queues, org tree, memory, dedup, trigger configs)
 ├── shared/                              # Cross-team shared data (opt-in)
 ├── backups/                             # Automated backup snapshots
 └── teams/
     ├── engineering/
     │   ├── config.yaml                  # Team manifest
-    │   ├── memory/                      # Persistent team memory
-    │   │   ├── MEMORY.md
-    │   │   ├── decisions.md
-    │   │   └── lessons.md
     │   ├── org-rules/                   # Cascades to engineering's children
     │   │   └── code-standards.md
     │   ├── team-rules/                  # Engineering only (no cascade)
-    │   │   └── review-process.md
+    │   │   ├── review-process.md
+    │   │   └── team-context.md          # Permanent team context from spawn
     │   ├── skills/                      # HOW: reusable procedures
     │   │   ├── deploy.md
     │   │   ├── code-review.md
@@ -181,14 +178,12 @@ These rules are bundled at image build time. They cannot be changed without rebu
     │       └── reviewer.md
     ├── operations/
     │   ├── config.yaml
-    │   ├── memory/
     │   ├── org-rules/
     │   ├── team-rules/
     │   ├── skills/
     │   └── subagents/
     └── frontend/
         ├── config.yaml
-        ├── memory/
         ├── org-rules/
         ├── team-rules/
         ├── skills/
@@ -216,7 +211,7 @@ These rules are bundled at image build time. They cannot be changed without rebu
 | `.run/teams/{name}/team-rules/` | Team only | Rules for this team; do not cascade |
 | `.run/teams/{name}/subagents/` | Team | Agent identity definitions (WHO) |
 | `.run/teams/{name}/skills/` | Team | Reusable procedure definitions (HOW) |
-| `.run/teams/{name}/memory/` | Team | Persistent memory files; parent has read-only access |
+| `.run/openhive.db` (memories table) | Team | Persistent memory entries in SQLite; per-team isolation via data access layer. See [[Memory-System]]. |
 | `.run/shared/` | Any team (opt-in) | Explicitly shared cross-team data |
 | `.run/backups/` | Runtime | Automated backup snapshots |
 
@@ -241,7 +236,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | `sessions/ai-engine.ts` + `provider-registry.ts` | ~250 | AI SDK streamText() runner, multi-provider registry |
 | `sessions/tools/` (6 tools + guards + audit) | ~400 | Built-in Read/Write/Edit/Glob/Grep/Bash tools with inline security guards |
 | `sessions/skill-loader.ts` + `subagent-factory.ts` + `prompt-builder.ts` | ~250 | Load skills/*.md, create subagent tool definitions, assemble system prompt |
-| State persistence (SQLite + Drizzle ORM) | ~300 | 10 tables: org_tree, scope_keywords, task_queue, trigger_dedup, team_status, log_entries, escalation_correlations, trigger_configs, channel_interactions, topics |
+| State persistence (SQLite + Drizzle ORM) | ~400 | 13+ tables: org_tree, scope_keywords, task_queue, trigger_dedup, team_status, log_entries, escalation_correlations, trigger_configs, channel_interactions, topics, memories, memory_chunks, embedding_cache (+ FTS5 virtual table) |
 | `sessions/tools/skill-repo-tool.ts` | ~120 | `search_skill_repository` tool: queries Vercel skills ecosystem (skills.sh) for matching skills (see [[Skill-Repository]]) |
 | `topic-classifier.ts` | ~100 | Server-side topic classification for conversation threading (see [[Conversation-Threading]]) |
 | `topic-registry.ts` | ~80 | Topic lifecycle management, state transitions, SQLite persistence (see [[Conversation-Threading]]) |
@@ -295,7 +290,7 @@ src/
 │   └── handlers/                  # schedule.ts, keyword.ts, message.ts
 ├── storage/
 │   ├── database.ts                # better-sqlite3 + Drizzle ORM setup
-│   ├── schema.ts                  # 10 SQLite table definitions (includes topics table for conversation threading)
+│   ├── schema.ts                  # SQLite table definitions (includes memory, topics, and search index tables)
 │   └── stores/                    # OrgStore, TaskQueueStore, TriggerStore, TriggerConfigStore,
 │                                  # LogStore, EscalationStore, MemoryStore, InteractionStore
 ├── config/
@@ -335,7 +330,7 @@ Guards are implemented as inline wrappers inside each tool's `execute()` functio
 | Isolation model | Cooperative within trust boundary | Tool guards enforce cwd boundaries, governance, credential protection. Not OS-level. Explicit trust model. |
 | Secret management | api_key in providers.yaml | Providers declare `api_key` directly in `/data/config/providers.yaml`. No secret refs, no separate env files. |
 | Provider governance | Central approved profiles | Teams select from `/data/config/providers.yaml`. Multi-provider support via AI SDK registry (Anthropic, OpenAI, etc.). |
-| Workflow durability | SQLite for state, filesystem for memory | Task queues, org tree, dedup state in SQLite. Memory on disk. AI SDK sessions are disposable. |
+| Workflow durability | SQLite for all durable state | Task queues, org tree, dedup state, memory — all in SQLite. AI SDK sessions are disposable. |
 | Scheduling | Trigger Engine (not bare cron) | Formal system with schedule/message/keyword types, dedup, rate limiting, circuit breaker. SQLite-backed via `trigger_configs` table. |
 | Session engine | Vercel AI SDK 6 (`ai@^6`) | Multi-provider support, explicit tool control via `tool()`, `@ai-sdk/mcp` for external MCP servers only, subagents via `generateText()`. |
 | Skill discovery | Vercel skills ecosystem integration (ADR-26) | Search skills.sh → download SKILL.md → tailor to OpenHive format → test. See [[Skill-Repository]]. |

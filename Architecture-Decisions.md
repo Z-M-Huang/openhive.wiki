@@ -155,7 +155,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Context:** AI SDK `streamText()` sessions are ephemeral by design. Depending on session continuity for workflow state creates fragility: a crash loses all in-flight state.
 
-**Decision:** Sessions are explicitly treated as disposable. No workflow state lives only in a session. All durable state — org tree (parent/child relationships), task queues, team status, trigger dedup state, escalation correlation IDs — is persisted to SQLite by the Org MCP. On restart, the org tree is loaded from SQLite, sessions are re-spawned fresh from `config.yaml`, and pending tasks are re-queued from durable state. Memory (context continuity) is on-disk per-team, not in sessions.
+**Decision:** Sessions are explicitly treated as disposable. No workflow state lives only in a session. All durable state — org tree (parent/child relationships), task queues, team status, trigger dedup state, escalation correlation IDs, memory entries — is persisted to SQLite. On restart, the org tree is loaded from SQLite, sessions are re-spawned fresh from `config.yaml`, and pending tasks are re-queued from durable state. Memory (context continuity) is in SQLite per-team, not in sessions.
 
 **Consequences:**
 - Restarts are clean and deterministic. No partial session state to reconcile.
@@ -466,7 +466,7 @@ Configuration files:
 
 ### ADR-28: Filesystem Memory with Embedding Search Index
 
-**Status:** Accepted
+**Status:** Superseded by ADR-29
 
 **Context:** Teams need persistent memory that survives session restarts. The AI SDK's conversation history is disposable (sessions are recreated per task). Memory must be searchable beyond simple file reads as teams accumulate knowledge over time. OpenClaw's production memory system was evaluated as a reference architecture.
 
@@ -478,3 +478,30 @@ Configuration files:
 - Filesystem storage means no transactional guarantees — last-write-wins on concurrent updates
 - Path traversal protection via slug validation prevents cross-team memory access
 - Documenting target architecture (embedding search) before full implementation follows the wiki's established precedent (see Conversation-Threading.md topics table)
+
+### ADR-29: SQLite-Only Memory System (Supersedes ADR-28)
+
+**Status:** Accepted
+
+**Context:** The two-tier memory system from ADR-28 (filesystem source of truth + SQLite search index) created unnecessary complexity. The SQLite index had to stay in sync with filesystem files, the `memory_files` table existed solely to track sync state, and the `IMemoryStore` interface wrapped simple file I/O. Filesystem storage also lacked transactional guarantees — concurrent writes used last-write-wins semantics. A multi-AI design review (11 participants, 2 rounds) reached near-unanimous consensus that SQLite should be the sole store.
+
+**Decision:** Remove the filesystem memory directory (`.run/teams/{name}/memory/`) entirely. Make the SQLite `memories` table the sole source of truth. Key design elements:
+
+- **6 memory types** with mandatory aliases: `identity`, `lesson`, `decision`, `context` (auto-injected, budget-capped at ~50 entries), `reference`, `historical` (search only). Type is never auto-changed by the system.
+- **Supersede mechanism**: memories cannot be silently overwritten. Agent must provide `supersede_reason` to replace an existing entry. Old entries remain searchable for audit trail.
+- **Search tables** (`memory_chunks`, `memory_chunks_fts`, `embedding_cache`) are derived from `memories.content` via application-triggered re-indexing on INSERT/UPDATE.
+- **Data access layer** enforces `WHERE team_name = ?` on all queries — no raw SQL access.
+- **`init-context.md`** replaced by `team-rules/team-context.md` (permanent team context, auto-injected via rule cascade).
+- **`.bootstrapped`** marker replaced by `team_status.bootstrapped` column.
+
+See [[Memory-System]] for full schema, tool specifications, and search pipeline.
+
+**Consequences:**
+- Single source of truth eliminates sync bugs between filesystem and SQLite
+- ACID transactions replace last-write-wins — no more race conditions on concurrent writes
+- Supersede audit trail provides traceable knowledge evolution that filesystem overwrites lacked
+- Per-team isolation shifts from path validation to data access layer enforcement — consistent with existing cooperative isolation model (ADR-12)
+- `memory_files` sync tracking table is eliminated
+- `IMemoryStore` filesystem interface is replaced by SQLite store operations
+- Embedding search is unchanged in capability — still requires OpenAI-compatible provider
+- Team shutdown must now include `memories` and `memory_chunks` cleanup

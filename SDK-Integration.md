@@ -60,7 +60,7 @@ Three separate root directories govern where configuration, data, and runtime st
 |---|---|---|
 | `systemRulesDir` | baked into image | System-level rules (immutable, operator-managed) |
 | `dataDir` | volume mount | Admin org rules (`rules/*.md`), `providers.yaml` |
-| `runDir` | `.run/` | Per-team runtime dirs (`teams/{name}/`, `memory`, etc.) |
+| `runDir` | `.run/` | Per-team runtime dirs (`teams/{name}/`), SQLite database (`openhive.db`) |
 
 All team working directories are rooted under `{runDir}/teams/{teamName}/`.
 
@@ -128,7 +128,7 @@ All tool definitions are wrapped with `withAudit()` for structured logging and c
 
 Rules are assembled from most general to most specific, then set as the `system` prompt. For the full loading order, cascade examples, and rule file format, see [[Rules-Architecture#Rule Cascade]].
 
-After the rule cascade, skill content from `skills/*.md` is appended under a `--- Skills ---` header, and memory content from `memory/MEMORY.md` is appended under a `--- Memory ---` header.
+After the rule cascade, skill content from `skills/*.md` is appended under a `--- Skills ---` header, and memory content from the SQLite `memories` table is appended under a `--- Memory ---` header (structured in blocks: identity, context, lesson, decision). See [[Memory-System#Injection]].
 
 ### Workspace Path Injection
 
@@ -151,7 +151,7 @@ The system prompt is split into a **static prefix** and a **dynamic suffix** to 
 | Segment | Contents | Cache behavior |
 |---|---|---|
 | Static prefix | System rules + admin org-rules + ancestor org-rules + team org-rules + team-only rules + skills | Identical across requests for the same team. Marked with a cache-control breakpoint so the provider can cache this prefix. |
-| Dynamic suffix | Memory (`MEMORY.md`) + conversation history + per-request context | Changes every request. Appended after the cache boundary. |
+| Dynamic suffix | Memory (from SQLite `memories` table) + conversation history + per-request context | Changes every request. Appended after the cache boundary. |
 
 The rule cascade, skill content, and tool definitions are deterministic for a given team configuration — they only change when files on disk change. By placing them in the static prefix, subsequent requests reuse cached KV computations for the entire rules + tools block.
 
@@ -196,7 +196,7 @@ Teams are spawned when work arrives:
 4. Session processes the task and returns a result
 5. Result is routed back to the originating channel via `sourceChannelId`
 
-Sessions are disposable. No attempt is made to resume or persist AI SDK sessions. Continuity comes from durable state (SQLite) and memory (filesystem).
+Sessions are disposable. No attempt is made to resume or persist AI SDK sessions. Continuity comes from durable state in SQLite (task queues, org tree, memory entries).
 
 ---
 

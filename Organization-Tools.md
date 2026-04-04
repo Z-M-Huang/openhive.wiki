@@ -59,7 +59,16 @@ Direct function calls. No serialization. No HTTP roundtrip. The AI SDK calls `ex
 | `list_teams(recursive?)` | List child teams with descriptions, scope keywords, and status for routing decisions | Returns only the caller's own children (and optionally their descendants). Provides team name, description, keywords, status, queue depth. |
 | `get_credential(key)` | Retrieve a credential value at runtime | Returns the raw value from the team's `config.yaml` credentials section. Never logged or exposed in prompts. |
 | `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
-| `shutdown_team(name, cascade?)` | End a child team's session and clean up all team data | Terminates session. Deletes all team-scoped DB rows. Removes `.run/teams/{name}/` directory. With `cascade: true`, recursively shuts down all descendants depth-first. |
+| `shutdown_team(name, cascade?)` | End a child team's session and clean up all team data | Terminates session. Deletes all team-scoped DB rows (including `memories`, `memory_chunks`). Removes `.run/teams/{name}/` directory. With `cascade: true`, recursively shuts down all descendants depth-first. |
+
+### memory-tools.ts
+
+| Tool | Purpose | Enforcement |
+|------|---------|-------------|
+| `memory_save(key, content, type?, supersede_reason?)` | Save or supersede a memory entry | Scoped to caller's team via `OrgToolContext.teamName`. Requires `supersede_reason` if active entry with same key exists. See [[Memory-System#Tool Specification]]. |
+| `memory_delete(key)` | Soft-delete a memory entry | Scoped to caller's team. Sets `is_active = 0`. Deleted entries excluded from search. |
+| `memory_search(query, max_results?)` | Search team memory using hybrid FTS5 + vector similarity | Scoped to caller's team. Returns active + superseded entries. |
+| `memory_list(type?)` | List active memory entries | Scoped to caller's team. Optionally filtered by type. |
 
 ### trigger-tools.ts
 

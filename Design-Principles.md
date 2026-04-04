@@ -24,7 +24,7 @@ channel I/O, invariant enforcement, session lifecycle, and hook execution.
 ## Uniform Recursive Design
 
 Every team node -- from the main assistant to a temporary project team -- has the identical structure:
-config.yaml, memory/, skills/, subagents/, org-rules/, team-rules/. A team can spawn children
+config.yaml, skills/, subagents/, org-rules/, team-rules/. Memory is stored in SQLite. A team can spawn children
 that are structurally identical to itself.
 
 ## Cooperative Isolation
@@ -35,7 +35,7 @@ the org tree through parent-child channels. No shortcuts unless explicitly defin
 ## Disposable Sessions, Durable State
 
 Sessions are ephemeral -- each message spawns a fresh AI SDK `streamText()` call.
-State persists through files (MEMORY.md, skills, rules) and SQLite (org tree, task queue, triggers).
+State persists through SQLite (org tree, task queue, triggers, memory) and files (skills, rules).
 A container restart loses nothing.
 
 ## Self-Evolution with Governance

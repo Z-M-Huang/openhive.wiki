@@ -161,7 +161,7 @@ be blocked by enforcement hooks.
 
 Key directories:
 - Your team directory: where you do your work (cwd)
-- Your memory: persistent notes that survive session restarts
+- Your memory: persistent entries in SQLite that survive session restarts (via memory_save/memory_search tools)
 - Shared directory: .run/shared/ for cross-team file exchange
 
 ## Session Lifecycle
@@ -196,5 +196,5 @@ not your direct parent or children.
 - No ability to install packages or modify the system
 - No access to other teams' directories, secrets, or rules
 - No ability to modify global rules
-- No persistent memory between sessions except through memory files
+- No persistent memory between sessions except through SQLite memory entries
 ```

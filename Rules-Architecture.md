@@ -157,7 +157,7 @@ The cascade above covers what is loaded into `systemPrompt` at spawn. Agents hav
 |---|---|---|
 | `systemPrompt` (cascade) | Core rules from the full hierarchy | Session start |
 | Skills (`skills/*.md`) | Step-by-step procedures loaded into prompt | Session start |
-| Memory (`memory/MEMORY.md`) | Persistent team context and decisions | Session start |
+| Memory (SQLite `memories` table) | Persistent team context, lessons, decisions | Session start |
 | Direct file reads | One-off rules or situational overrides | As needed |
 
 For large rule sets, keep the `systemPrompt` cascade focused on essential policies and load detailed reference material through direct file reads on demand.
@@ -336,7 +336,7 @@ For details on who can modify rules and the governance process, see [[Self-Evolu
 | Skills | `.run/teams/{name}/skills/*.md` | runtime workspace |
 | Subagent definitions | `.run/teams/{name}/subagents/*.md` | runtime workspace |
 | Team config | `.run/teams/{name}/config.yaml` | runtime workspace |
-| Team memory | `.run/teams/{name}/memory/` | runtime workspace |
+| Team memory | SQLite `memories` table (per-team isolation) | runtime workspace |
 
 ### Cascade Summary
 

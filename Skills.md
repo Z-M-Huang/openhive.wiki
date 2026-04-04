@@ -104,7 +104,7 @@ If verification fails:
 
 ## Post-Deploy
 
-- Update the deploy log in memory (decisions.md)
+- Update the deploy log via memory_save (type: decision)
 - Notify the parent team that the deploy is complete
 ```
 

@@ -14,7 +14,7 @@ End-to-end operational walkthroughs. Each scenario shows the complete flow from 
 2. Main agent decides to spawn a child team -- calls `spawn_team(name: "qa", description: "...", scope_accepts: ["testing", "qa"], init_context: "...")`
 3. `spawn_team` handler (see [[Organization-Tools#org-tools.ts]]):
    - a. Validates: name not already in org tree (spawn-team.ts:92 -- duplicate check **before** scaffolding)
-   - b. Scaffolds directory: `.run/teams/qa/` with `config.yaml`, `memory/`, `org-rules/`, `team-rules/`, `skills/`, `subagents/`
+   - b. Scaffolds directory: `.run/teams/qa/` with `config.yaml`, `org-rules/`, `team-rules/` (including `team-context.md`), `skills/`, `subagents/`
    - c. Registers in org tree (SQLite `org_tree` table)
    - d. Stores scope keywords (SQLite `scope_keywords` table)
    - e. Auto-queues bootstrap task (type: `bootstrap`, priority: critical)
@@ -329,10 +329,11 @@ sequenceDiagram
 2. Calls `shutdown_team(name: "marketing-q4", cascade: false)`
 3. `shutdown_team` handler (see [[Organization-Tools#org-tools.ts]]):
    - a. **Deletes** all `task_queue` rows for team (shutdown-team.ts:87 -- rows are DELETED via `removeByTeam`, not marked failed)
-   - b. Removes triggers for team (see [[Triggers#Per-Team Registry]])
-   - c. Removes team from org tree
-   - d. Terminates session
-   - e. Deletes team directory (`.run/teams/marketing-q4/`)
+   - b. **Deletes** all `memories` and `memory_chunks` rows for team
+   - c. Removes triggers for team (see [[Triggers#Per-Team Registry]])
+   - d. Removes team from org tree
+   - e. Terminates session
+   - f. Deletes team directory (`.run/teams/marketing-q4/`)
 4. Team data is gone. **The team name can be re-used** -- a fresh `spawn_team` with the same name creates a new team.
 
 ### Failure: Cascade Shutdown with Active Children
@@ -353,6 +354,7 @@ sequenceDiagram
 
     Parent->>Handler: shutdown_team("marketing-q4", cascade:false)
     Handler->>DB: Delete task_queue rows (removeByTeam)
+    Handler->>DB: Delete memories + memory_chunks rows
     Handler->>DB: Remove triggers
     Handler->>DB: Remove from org_tree
     Handler->>Session: Terminate session
@@ -645,11 +647,92 @@ sequenceDiagram
 
 ---
 
+## 12. Memory Save, Search, and Supersede
+
+### Happy Path
+
+1. Operations team completes an incident response. During the session, it saves a lesson:
+   - Calls `memory_save(key: "redis-timeout", content: "Redis connections timeout after 30s under load. Increase pool size to 20.", type: "lesson")`
+   - New row inserted in `memories` table with `team_name: "operations"`, `is_active: 1`
+   - Content is chunked and indexed in `memory_chunks` + `memory_chunks_fts`
+
+2. Three days later, a new session starts. The lesson is auto-injected into the system prompt:
+   ```
+   --- Memory ---
+   [IDENTITY]
+     ...
+   [LESSON]
+     [redis-timeout]: Redis connections timeout after 30s under load. Increase pool size to 20.
+   ```
+
+3. During this session, the agent investigates a new Redis issue and discovers the original lesson was wrong:
+   - Calls `memory_search(query: "redis connection pool")` → returns the `redis-timeout` entry with score 0.92
+   - Agent realizes the root cause was actually connection leak, not pool size
+   - Agent asks user: "I have a memory that says Redis timeouts are fixed by increasing pool size to 20, but I'm seeing a connection leak pattern. Which is correct?"
+   - User confirms: "It was a connection leak. The pool size change masked it temporarily."
+
+4. Agent supersedes the old memory with the correction:
+   - Calls `memory_save(key: "redis-timeout", content: "Redis timeouts were caused by a connection leak in the retry handler, not pool exhaustion. Fix: close connections in the finally block.", type: "lesson", supersede_reason: "User confirmed original diagnosis was wrong. Pool size increase masked the real issue (connection leak in retry handler).")`
+   - Old entry: `is_active` set to `0`
+   - New entry: `is_active: 1`, `supersedes_id` points to old entry, `supersede_reason` recorded
+
+5. Later, `memory_search(query: "redis timeout")` returns both entries:
+   - Active entry (score 0.95): the corrected lesson
+   - Superseded entry (score 0.72, marked `[SUPERSEDED]`): the original wrong diagnosis — still searchable for audit trail
+
+### Failure: Overwrite Without Reason
+
+Agent tries to save a new entry with a key that already exists but forgets the reason:
+- Calls `memory_save(key: "redis-timeout", content: "New content...", type: "lesson")`
+- Tool rejects: `"Active memory 'redis-timeout' already exists. Provide supersede_reason to replace it, or use a different key."`
+- Agent must either provide a reason or choose a different key
+
+### Soft Supersede (Typo Fix)
+
+Agent notices a typo in an existing memory:
+- Calls `memory_save(key: "redis-timeout", content: "...corrected typo...", type: "lesson", supersede_reason: "minor correction")`
+- Same mechanics, no user verification needed
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Agent as Operations Agent
+    participant MT as memory_save
+    participant DB as SQLite (memories)
+    participant Search as memory_search
+    participant User
+
+    Note over Agent: Session 1: Incident response
+    Agent->>MT: memory_save("redis-timeout", "Increase pool to 20", type:"lesson")
+    MT->>DB: INSERT (is_active=1)
+
+    Note over Agent: Session 2: New investigation
+    Agent->>Search: memory_search("redis connection pool")
+    Search->>DB: FTS5 + vector query
+    DB-->>Search: redis-timeout (score: 0.92)
+    Search-->>Agent: [{key: "redis-timeout", snippet: "...pool size to 20...", score: 0.92}]
+
+    Agent->>User: "Memory says pool size fix, but I see connection leak. Which is correct?"
+    User-->>Agent: "Connection leak. Pool size masked it."
+
+    Agent->>MT: memory_save("redis-timeout", "Connection leak in retry handler", type:"lesson", supersede_reason:"Pool size was wrong diagnosis")
+    MT->>DB: UPDATE old row (is_active=0)
+    MT->>DB: INSERT new row (supersedes_id=old.id, is_active=1)
+
+    Note over Agent: Session 3: Future search
+    Agent->>Search: memory_search("redis timeout")
+    Search-->>Agent: Active: corrected lesson (0.95)<br/>Superseded: original diagnosis (0.72, marked)
+```
+
+---
+
 ## Cross-References
 
 - [[Organization-Tools]] -- Tool definitions and guardrails
 - [[SDK-Integration]] -- Session engine and tool assembly
 - [[Triggers]] -- Trigger engine, circuit breaker, management tools
+- [[Memory-System]] -- Memory types, schema, search pipeline, supersede mechanism
 - [[Browser-Proxy]] -- Browser automation, SSRF protection, web fetch
 - [[Durability-Recovery]] -- Crash recovery scenarios (recovery-specific, not operational)
 - [[Skill-Repository]] -- Online skill discovery via Vercel skills ecosystem

@@ -41,9 +41,9 @@ Each team's full directory is scaffolded under `.run/teams/{name}/` when spawned
 ```
 .run/teams/operations/              # Team cwd — where the team does its work
 ├── config.yaml        # Team manifest (written by spawn_team; write-protected by governance hook)
-├── memory/            # Persistent memory (survives session restarts)
 ├── org-rules/         # Rules that cascade to all child teams
 ├── team-rules/        # Rules that apply only to this team (like CLAUDE.md)
+│   └── team-context.md  # Permanent team context from spawn (who you are, what you do)
 ├── skills/            # HOW to do things — step-by-step procedure files
 └── subagents/         # WHO does things — personality and skill references
 ```
@@ -131,17 +131,17 @@ When a team is spawned via `spawn_team`, it goes through an automatic bootstrap 
 
 1. **Scaffolding** — directories are created, config.yaml is written
 2. **Credentials** — if provided, stored in `config.yaml` under the `credentials` section
-3. **Init context** — if provided, written to `memory/init-context.md` (user's full instructions)
+3. **Team context** — if provided, written to `team-rules/team-context.md` (permanent team context: who you are, what you do, what you monitor)
 4. **Bootstrap task** — auto-queued at critical priority
-5. **Self-bootstrap** — the team reads its init context and credentials, then creates its own skills, memory, and subagent definitions
+5. **Self-bootstrap** — the team reads its team context (already in prompt via rule cascade) and credentials, then creates its own skills and subagent definitions
 
 The bootstrap task includes instructions for the team to:
-- Read `memory/init-context.md` and use `get_credential` tool for secrets
+- Use `get_credential` tool for secrets (team context is already injected via rule cascade)
 - Create skill files in `skills/` for its core tasks
-- Write `memory/MEMORY.md` with its identity and configuration
-- Create `memory/.bootstrapped` as an idempotency marker
+- Save initial memory entries via `memory_save` (e.g., identity discoveries, initial decisions)
+- Bootstrap completion is recorded by setting `team_status.bootstrapped = 1` in SQLite
 
-If bootstrap fails, crash recovery resets it to pending for retry.
+If bootstrap fails, crash recovery resets it to pending for retry. The `bootstrapped` column on `team_status` is checked before re-queuing bootstrap — if already 1, bootstrap is skipped.
 
 ### Credentials
 
@@ -220,6 +220,6 @@ The relay is initialized at startup as a background task (non-blocking). It spaw
 
 ## Memory System
 
-Each team has persistent memory in `.run/teams/{name}/memory/`. Only `MEMORY.md` is auto-injected into the system prompt; other files are read on demand. Memory is filesystem-based, per-team isolated, and survives session restarts.
+Each team has persistent memory stored in the SQLite `memories` table. Memory entries of type `identity`, `lesson`, `decision`, and `context` are auto-injected into the system prompt (budget-capped at ~50 entries). Other types (`reference`, `historical`) are accessible on demand via the `memory_search` tool. Memory is per-team isolated via a data access layer and survives session restarts.
 
 For the full memory architecture — search pipeline, embedding configuration, schema, security boundaries, and degradation behavior — see [[Memory-System]].
