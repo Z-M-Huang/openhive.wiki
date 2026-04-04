@@ -492,7 +492,7 @@ Configuration files:
 - **Search tables** (`memory_chunks`, `memory_chunks_fts`, `embedding_cache`) are derived from `memories.content` via application-triggered re-indexing on INSERT/UPDATE.
 - **Data access layer** enforces `WHERE team_name = ?` on all queries — no raw SQL access.
 - **`init-context.md`** replaced by `team-rules/team-context.md` (permanent team context, auto-injected via rule cascade).
-- **`.bootstrapped`** marker replaced by `team_status.bootstrapped` column.
+- **`.bootstrapped`** marker replaced by `org_tree.bootstrapped` column.
 
 See [[Memory-System]] for full schema, tool specifications, and search pipeline.
 

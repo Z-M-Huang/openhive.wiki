@@ -139,9 +139,9 @@ The bootstrap task includes instructions for the team to:
 - Use `get_credential` tool for secrets (team context is already injected via rule cascade)
 - Create skill files in `skills/` for its core tasks
 - Save initial memory entries via `memory_save` (e.g., identity discoveries, initial decisions)
-- Bootstrap completion is recorded by setting `team_status.bootstrapped = 1` in SQLite
+- Bootstrap completion is recorded by setting `org_tree.bootstrapped = 1` in SQLite
 
-If bootstrap fails, crash recovery resets it to pending for retry. The `bootstrapped` column on `team_status` is checked before re-queuing bootstrap — if already 1, bootstrap is skipped.
+If bootstrap fails, crash recovery resets it to pending for retry. The `bootstrapped` column on `org_tree` is checked before re-queuing bootstrap — if already 1, bootstrap is skipped.
 
 ### Credentials
 

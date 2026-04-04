@@ -4,9 +4,8 @@
 
 | State | Persisted In | Purpose |
 |---|---|---|
-| Org tree (parent-child relationships) | SQLite `org_tree` | Rebuild hierarchy on restart |
+| Org tree (parent-child relationships, team status, bootstrap state) | SQLite `org_tree` | Rebuild hierarchy on restart. `status` column tracks active/idle/shutdown. `bootstrapped` column tracks bootstrap completion. Cleaned up on `shutdown_team`. |
 | Task queues (status, priority, correlation IDs) | SQLite `task_queue` | Resume pending work |
-| Team status (active/idle/shutdown) | SQLite `team_status` | Know which teams to re-spawn. Cleaned up on `shutdown_team`. `bootstrapped` column tracks bootstrap completion. |
 | Memory entries | SQLite `memories` | Persistent team memory (identity, lessons, decisions, context, references, historical). See [[Memory-System]]. |
 | Memory search index | SQLite `memory_chunks` + `memory_chunks_fts` + `embedding_cache` | Derived from `memories.content` for hybrid search. |
 | Trigger dedup state (event IDs, TTLs) | SQLite `trigger_dedup` | Prevent duplicate processing |
@@ -18,7 +17,7 @@
 ## What Is Removed on `shutdown_team`
 
 When a team is shut down, **all** its team-scoped data is permanently deleted:
-- `org_tree`, `scope_keywords`, `team_status` rows
+- `org_tree`, `scope_keywords` rows
 - `memories`, `memory_chunks` rows (and associated FTS/embedding entries)
 - `trigger_configs` rows (and in-memory trigger handlers)
 - `task_queue` rows (pending, running, and completed)
