@@ -220,35 +220,6 @@ The relay is initialized at startup as a background task (non-blocking). It spaw
 
 ## Memory System
 
-Each team has persistent memory stored on disk. Memory survives session restarts because it is filesystem-based, not tied to AI SDK sessions.
+Each team has persistent memory in `.run/teams/{name}/memory/`. Only `MEMORY.md` is auto-injected into the system prompt; other files are read on demand. Memory is filesystem-based, per-team isolated, and survives session restarts.
 
-### Storage Layout
-
-```
-.run/teams/{name}/memory/
-├── MEMORY.md           # Auto-injected into prompt (the only auto-injected file)
-├── init-context.md     # Setup instructions (written by spawn_team, read during bootstrap)
-├── .bootstrapped       # Idempotency marker (written by team after bootstrap)
-└── ...                 # Any other files the team creates (read on demand)
-```
-
-### How Memory Works
-
-Memory files are **automatically injected** into the system prompt at every session start. The injection follows a priority system:
-
-| File | Injection | When |
-|---|---|---|
-| `MEMORY.md` | **Auto-injected** into system prompt | Every interaction |
-| `init-context.md` | Read tool (on demand) | During bootstrap |
-| Other `.md` files | Read tool (on demand) | As needed |
-
-**Only `MEMORY.md` is auto-injected.** No fallbacks. The team writes and maintains this single file as its persistent memory — like a CLAUDE.md for the team. It should contain identity, current state, key decisions, and references.
-
-**Key constraints:**
-
-- Memory is assembled into the system prompt by `prompt-builder.ts` alongside rules, skills, and recent conversation history
-- Recent channel interactions (last 10 messages) are also injected into the prompt — this is channel-scoped and descendant-aware (each team sees its own and its descendants' interactions)
-- Teams manage their own memory size — no hard cap, but a warning is logged if memory exceeds 12000 chars
-- Credential values are scrubbed from logs by the credential redaction system
-- The `memory/.bootstrapped` marker prevents re-initialization on recovery
-- Corrupt memory files are silently skipped (fail-open, not fail-closed)
+For the full memory architecture — search pipeline, embedding configuration, schema, security boundaries, and degradation behavior — see [[Memory-System]].

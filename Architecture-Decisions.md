@@ -461,3 +461,20 @@ Configuration files:
 - SQLite schema: +1 table, +2 columns
 - WebSocket clients must handle multiplexed responses
 - Child teams unaware of topics — tasks queue normally
+
+---
+
+### ADR-28: Filesystem Memory with Embedding Search Index
+
+**Status:** Accepted
+
+**Context:** Teams need persistent memory that survives session restarts. The AI SDK's conversation history is disposable (sessions are recreated per task). Memory must be searchable beyond simple file reads as teams accumulate knowledge over time. OpenClaw's production memory system was evaluated as a reference architecture.
+
+**Decision:** Implement a two-tier memory system: (1) Filesystem storage under `.run/teams/{name}/memory/` with `MEMORY.md` auto-injected into prompts via `memory-loader.ts`. (2) Optional embedding-based search via `memory_search` tool using an OpenAI-compatible provider profile configured as `memory.embedding_provider_profile`. Keyword fallback via FTS5 BM25 when embeddings are unavailable. Anthropic providers do not support embeddings (`textEmbeddingModel(): never`). Per-team isolation enforced by `MemoryStore` path validation. See [[Memory-System]].
+
+**Consequences:**
+- Memory survives session restarts without additional infrastructure beyond the filesystem
+- Embedding search requires an OpenAI-compatible provider; Anthropic-only deployments get keyword search only
+- Filesystem storage means no transactional guarantees — last-write-wins on concurrent updates
+- Path traversal protection via slug validation prevents cross-team memory access
+- Documenting target architecture (embedding search) before full implementation follows the wiki's established precedent (see Conversation-Threading.md topics table)

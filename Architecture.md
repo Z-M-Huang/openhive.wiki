@@ -11,7 +11,8 @@ OpenHive v4 is a rules-first agentic system. Behavior lives in markdown rules; i
 - [Architecture Overview](#architecture-overview)
 - [Uniform Recursive Design](#uniform-recursive-design)
 - [[Organization-Tools]] -- Control plane: org tree, tools, routing metadata (list_teams), task queue, escalation scenarios
-- [[Team-Configuration]] -- config.yaml, secrets, provider profiles, rule cascade, skills/subagents, memory
+- [[Team-Configuration]] -- config.yaml, secrets, provider profiles, rule cascade, skills/subagents
+- [[Memory-System]] -- Memory: search pipeline, embedding config, per-team isolation
 - [[SDK-Integration]] -- Session spawning, SDK options, on-demand team spawning
 - [[Isolation-Model]] -- Cooperative isolation, mechanisms, defense in depth
 - [[Channel-Adapters]] -- WebSocket protocol, Discord, CLI adapters, notification routing
@@ -40,6 +41,7 @@ graph TB
             hooks["Tool Guards + withAudit() Wrappers"]
             triggers["Trigger Engine"]
             sqlite["SQLite State Store<br/>(10 tables incl. topics)"]
+            memoryIndex["Memory Index<br/>(embedding + keyword search)"]
         end
 
         subgraph sessions["Agent Sessions (streamText() calls)"]
@@ -69,6 +71,7 @@ graph TB
         triggers --> orgtools
         orgtools --> sqlite
         skillrepo --> orgtools
+        memoryIndex --> sqlite
 
         main1 -->|"spawn_team / delegate_task"| eng
         main1 -->|"spawn_team / delegate_task"| ops
