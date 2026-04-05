@@ -727,6 +727,99 @@ sequenceDiagram
 
 ---
 
+## 13. Sender Trust Evaluation (`TrustGate`)
+
+### Happy Path
+
+1. Discord user (ID in sender_trust DB with trust_level="trusted") sends a message
+2. ChannelRouter forwards to TrustGate with channelType="discord", senderId="112233445566"
+3. TrustGate evaluates: denylist (not found) → DB (found, trusted) → allow
+4. Message proceeds to TopicClassifier → normal processing
+5. Admin later grants trust to a new sender via `add_trusted_sender` tool
+6. New sender's next message succeeds
+
+### Failure: Unknown Sender
+
+Unknown sender (not in allowlist or DB) sends a message on a deny-policy channel.
+- --> TrustGate returns static "Not authorized." response
+- --> Message never reaches TopicClassifier or LLM
+- --> Decision logged to trust_audit_log with reason="default_policy_deny"
+
+### Failure: Explicitly Denied Sender
+
+Sender in denylist or with trust_level="denied" sends a message.
+- --> TrustGate issues silent deny — no response at all
+- --> Prevents enumeration (sender cannot determine if the system exists)
+- --> Decision logged to trust_audit_log with reason="sender_denylist"
+
+### Failure: Trust Database Unavailable
+
+SQLite becomes inaccessible during operation.
+- --> Deny-policy channels: TrustGate fails closed (all messages denied)
+- --> CLI adapter: always trusted (hardcoded escape hatch)
+- --> Startup warning logged if no trust: section in channels.yaml
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Adapter as Channel Adapter
+    participant Router as ChannelRouter
+    participant TG as TrustGate
+    participant TC as TopicClassifier
+    participant Main as Main Agent
+
+    User->>Adapter: Send message
+    Adapter->>Router: Forward (channelType, senderId, message)
+    Router->>TG: Evaluate trust (channelType, senderId)
+
+    Note over TG: 6-step evaluation order:<br/>1. Sender denylist check<br/>2. DB lookup (sender_trust)<br/>3. Sender allowlist check<br/>4. Channel-specific overrides<br/>5. Channel-level policy<br/>6. Default policy<br/>(CLI always trusted — precondition)
+
+    alt Denylist match (trust_level="denied")
+        TG-->>Router: DENY (silent)
+        Note over Router: No response sent to user<br/>Logged: reason="sender_denylist"
+    else Unknown sender + deny-policy channel
+        TG-->>Router: DENY (static message)
+        Router-->>Adapter: "Not authorized."
+        Adapter-->>User: "Not authorized."
+        Note over Router: Logged: reason="default_policy_deny"
+    else Trusted (allowlist or DB)
+        TG-->>Router: ALLOW
+        Router->>TC: Forward message
+        TC->>Main: Route to topic
+        Main-->>TC: Response
+        TC-->>Router: Response
+        Router-->>Adapter: Response
+        Adapter-->>User: Response
+    end
+```
+
+---
+
+## 14. Admin Dashboard Access
+
+### Happy Path
+
+1. Operator opens browser to container port (e.g., http://localhost:8080)
+2. Dashboard loads — SPA shell with navigation
+3. System Health Overview displays: uptime, SQLite size, team count, queue backlogs
+4. Operator navigates to Live Org Tree — sees team hierarchy with status and queue depth
+5. Operator checks Task Queue Dashboard — filters by team, sees pending/running/completed
+6. Operator browses Log Viewer — searches by level, team, time range
+7. Operator opens Memory Browser — views memories by team/type, supersede chains
+8. Operator opens Trigger Manager — enables a disabled trigger via toggle (only write operation)
+9. Operator checks Conversation History — sees message flow and topic states
+
+### Failure: Dashboard Unreachable
+
+Dashboard port not accessible (firewall, container not running).
+- --> Operator uses CLI adapter as fallback (always available within container)
+
+Note: No authentication. Operator manages network access. For remote access, use Traefik, Cloudflare Tunnel, or similar reverse proxy with their own auth.
+
+---
+
 ## Cross-References
 
 - [[Organization-Tools]] -- Tool definitions and guardrails
@@ -737,3 +830,7 @@ sequenceDiagram
 - [[Durability-Recovery]] -- Crash recovery scenarios (recovery-specific, not operational)
 - [[Skill-Repository]] -- Online skill discovery via Vercel skills ecosystem
 - [[Conversation-Threading]] -- Topic-based parallel conversations
+- [[Architecture-Decisions#ADR-30]] -- Sender trust gate architecture decision
+- [[Request-Processing]] -- Request processing pipeline
+- [[Channel-Adapters]] -- Channel adapter configuration and trust policies
+- [[Admin-Dashboard]] -- Dashboard panels, API, and deployment

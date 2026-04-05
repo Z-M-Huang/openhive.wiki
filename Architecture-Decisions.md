@@ -505,3 +505,57 @@ See [[Memory-System]] for full schema, tool specifications, and search pipeline.
 - `IMemoryStore` filesystem interface is replaced by SQLite store operations
 - Embedding search is unchanged in capability — still requires OpenAI-compatible provider
 - Team shutdown must now include `memories` and `memory_chunks` cleanup
+
+---
+
+### ADR-30: Inbound Sender Trust Model
+
+**Status:** Accepted
+
+**Context:** Currently all inbound messages are processed without sender validation. Any user who can reach a channel adapter (Discord, WebSocket, CLI) can inject messages that the main agent processes as legitimate input. This creates a prompt injection risk from untrusted sources — a malicious sender on a public Discord server could craft messages that manipulate agent behavior, exfiltrate data via tool calls, or trigger unintended delegations. There is no mechanism to distinguish trusted operators from unknown or explicitly denied senders.
+
+**Decision:** Introduce a code-enforced TrustGate between ChannelRouter and TopicClassifier that evaluates every inbound message before it reaches the LLM. The trust policy is configured in `channels.yaml` under a `trust:` section:
+
+```yaml
+trust:
+  default_policy: deny
+  channels:
+    cli:
+      policy: allow
+    discord:
+      policy: deny
+      sender_allowlist: ["112233445566"]
+      sender_denylist: ["666666666666"]
+      channel_overrides:
+        "123456789":
+          policy: allow
+```
+
+CLI is always trusted (hardcoded escape hatch) regardless of the trust configuration — even if SQLite is inaccessible, CLI remains operational. Trust evaluation follows a strict 6-step order: (1) sender denylist check, (2) `sender_trust` database lookup, (3) sender allowlist check, (4) channel-specific overrides, (5) channel-level policy, (6) default policy. The first match wins.
+
+Implementation adds ~550 lines of new TypeScript. Two new SQLite tables are created: `sender_trust` (columns: `channel_type`, `channel_id`, `sender_id`, `trust_level`, `granted_by`) for persistent per-sender trust grants, and `trust_audit_log` (append-only, no automatic retention) for recording all trust evaluation decisions. A `trust_decision` column is added to the existing `channel_interactions` table to record the outcome for each message. Three new org tools are provided: `add_trusted_sender`, `revoke_sender_trust`, and `list_trusted_senders`. A new system rule file `/app/system-rules/sender-trust.md` documents the trust model for agents.
+
+**Consequences:**
+- Backward compatible: if no `trust:` section is present in `channels.yaml`, all senders are allowed and a startup warning is logged advising the operator to configure trust policy
+- CLI escape hatch: CLI is always trusted even if SQLite is inaccessible, ensuring operators always have a way in
+- Two distinct rejection behaviors: unknown senders (no match in any allowlist or trust DB) receive a static "Not authorized" response; explicitly denied senders (matched in denylist) get silent deny (no response sent), preventing sender enumeration
+- All rejection responses are static templates from TrustGate code — rejected messages are never routed through the LLM, eliminating prompt injection risk from untrusted sources
+- WebSocket X-Sender-Id limitation: sender identity is assertion-based (the client declares its own ID via header), suitable for internal/trusted networks only — not a substitute for authentication
+- Failure modes: if SQLite is inaccessible, channels with `deny` policy fail closed (all messages rejected except CLI); CLI stays open as the operator escape hatch
+
+---
+
+### ADR-31: Admin Dashboard
+
+**Status:** Accepted
+
+**Context:** Operators currently have no visual interface for inspecting system state. Diagnosing issues requires direct SQLite queries, log file inspection, and CLI tool calls. As the system grows in complexity (org trees, task queues, triggers, memory entries, conversation threads), operators need a consolidated view of system health and runtime state without requiring CLI proficiency or database access.
+
+**Decision:** Add an admin dashboard served as vanilla HTML/CSS/JS by Fastify via `@fastify/static` from `/app/public/`. The dashboard communicates with the backend through a REST API mounted under `/api/v1`. The API is read-only with one exception: trigger enable/disable toggling. No authentication is implemented — the dashboard is designed for local-only access, with operators expected to use a reverse proxy for remote access scenarios. The dashboard runs in the same Docker container as the rest of the system, requiring no additional infrastructure.
+
+**Consequences:**
+- No build step: vanilla HTML/CSS/JS means no bundler, no transpiler, no node_modules for the frontend — files are served as-is from `/app/public/`
+- 7 views planned for v1: health overview, org-tree visualization, task queue inspection, log viewer, memory browser, trigger management, and conversation history
+- Excluded from v1: rule editing, raw SQL access, team CRUD operations, and authentication — these are deferred to avoid scope creep and security surface area in the initial release
+- Local-only access model means no auth code to maintain, but operators exposing the dashboard remotely without a reverse proxy will have an unauthenticated admin interface — this risk is accepted with clear documentation
+- `@fastify/static` adds one production dependency; the REST API reuses existing SQLite queries from the data access layer

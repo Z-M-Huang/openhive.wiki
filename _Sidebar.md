@@ -18,6 +18,7 @@
 - [[Durability-Recovery]]
 - [[Memory-System]]
 - [[Scenarios]]
+- [[Admin-Dashboard]]
 
 **Rules & Skills**
 - [[Rules-Architecture]]

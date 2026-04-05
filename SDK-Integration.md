@@ -27,7 +27,7 @@ const result = await streamText({
 | `activeTools` | Deny-by-default enforcement. Only tools matching `config.yaml` `allowed_tools` are active. Replaces the old `canUseTool` callback. |
 | Built-in tools | Read, Write, Edit, Glob, Grep, Bash — defined via `tool()` with inline guards (workspace boundary, governance, credential write protection, audit logging) |
 | Skill repo tools | `search_skill_repository` — searches Vercel skills ecosystem (skills.sh) for reusable skills. See [[Skill-Repository]]. |
-| Org tools | `buildOrgTools(ctx)` — 10 organization tools (spawn_team, delegate_task, etc.) defined inline via `tool()`. See [[Organization-Tools#Tool Categories]]. |
+| Org tools | `buildOrgTools(ctx)` — 13 organization tools (spawn_team, delegate_task, etc.) defined inline via `tool()`. See [[Organization-Tools#Tool Categories]]. |
 | Trigger tools | `buildTriggerTools(ctx)` — 6 trigger management tools defined inline. See [[Triggers#Trigger Management Tools]]. |
 | Browser tools | `buildBrowserTools(ctx)` — 8 browser automation tools calling BrowserRelay directly. Conditionally included when `@playwright/mcp` is available. |
 | Web fetch tool | `buildWebFetchTool(ctx)` — lightweight HTTP GET/POST without Playwright. Reuses SSRF guards. See [[Browser-Proxy#Web Fetch Tool]]. |
@@ -114,7 +114,7 @@ All tools are wrapped with `withAudit()` for structured logging with credential 
 Organization, trigger, browser, and web-fetch tools are defined as inline AI SDK `tool()` definitions — no HTTP transport or MCP bridge. Each builder function receives an `OrgToolContext` constructed from session dependencies (see [[Organization-Tools#OrgToolContext]]):
 
 ```typescript
-const orgTools    = buildOrgTools(ctx);       // 10 org tools (spawn_team, delegate_task, ...)
+const orgTools    = buildOrgTools(ctx);       // 13 org tools (spawn_team, delegate_task, ...)
 const trigTools   = buildTriggerTools(ctx);    // 6 trigger tools (create_trigger, ...)
 const brTools     = buildBrowserTools(ctx);    // 8 browser tools (conditional on @playwright/mcp)
 const fetchTool   = buildWebFetchTool(ctx);    // 1 web fetch tool with SSRF guards

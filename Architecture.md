@@ -35,12 +35,14 @@ graph TB
         subgraph process["Main Process (TypeScript)"]
             bootstrap["Bootstrap"]
             channels["Channel Adapters<br/>WebSocket / Discord / CLI"]
+            trustgate["TrustGate<br/>Sender trust evaluation"]
             classifier["TopicClassifier<br/>(0 topics: skip, 1: agent evaluates,<br/>2+: lightweight LLM)"]
+            dashboard["Dashboard<br/>Read-only admin views"]
             orgtools["Organization Tools (Inline)<br/>(Control Plane)"]
             skillrepo["Skill Repo Tool<br/>search_skill_repository"]
             hooks["Tool Guards + withAudit() Wrappers"]
             triggers["Trigger Engine"]
-            sqlite["SQLite State Store<br/>(10 tables incl. topics)"]
+            sqlite["SQLite State Store<br/>(14+ tables incl. topics)"]
             memoryIndex["Memory Index<br/>(embedding + keyword search)"]
         end
 
@@ -60,7 +62,8 @@ graph TB
         bootstrap --> triggers
         bootstrap --> hooks
 
-        channels --> classifier
+        channels --> trustgate
+        trustgate --> classifier
         classifier --> main1
         classifier --> main2
         orgtools --> main1
@@ -72,6 +75,7 @@ graph TB
         orgtools --> sqlite
         skillrepo --> orgtools
         memoryIndex --> sqlite
+        dashboard --> sqlite
 
         main1 -->|"spawn_team / delegate_task"| eng
         main1 -->|"spawn_team / delegate_task"| ops
@@ -91,6 +95,8 @@ Key points:
 - **Inline organization tools** -- the control plane. Manages hierarchy, messaging, escalation, task queues, routing metadata (list_teams). Defined as AI SDK `tool()` calls, no HTTP transport.
 - **Channel adapters** -- the only component unique to the main agent. Everything else is uniform.
 - **Trigger Engine** -- fires tasks into the task queue on schedule, message, or keyword events.
+- **TrustGate** -- gates all inbound messages by sender trust level. Untrusted or unknown senders are rejected before reaching the classifier.
+- **Dashboard** -- read-only operational views for admins. Queries SQLite directly; no write path. See [[Admin-Dashboard]].
 - **SQLite** -- durable workflow state (task queues, org tree, dedup). Sessions are disposable.
 
 ---
@@ -136,7 +142,8 @@ The data model uses three tiers with distinct mutability and ownership profiles.
 /app/system-rules/                       # Read-only inside container
 ├── ethics.md
 ├── sdk-capabilities.md
-└── escalation-policy.md
+├── escalation-policy.md
+└── sender-trust.md
 ```
 
 These rules are bundled at image build time. They cannot be changed without rebuilding the image.
@@ -146,7 +153,7 @@ These rules are bundled at image build time. They cannot be changed without rebu
 ```
 /data/config/                            # Docker volume: ./data/config:/data/config:ro
 │   providers.yaml                       # Centrally approved AI provider profiles
-│   channels.yaml                        # Channel adapter configuration
+│   channels.yaml                        # Channel adapter configuration (includes trust: section for sender trust policy)
 
 /data/rules/                             # Docker volume: ./data/rules:/data/rules
 │   *.md                                 # Admin org-level rules (seeded, editable by admin)
@@ -205,7 +212,7 @@ These rules are bundled at image build time. They cannot be changed without rebu
 | `/app/system-rules/` | Image build | Core ethics and capability rules; immutable at runtime |
 | `/data/config/` | Admin | Provider profiles and channel config; mounted read-only |
 | `/data/rules/` | Admin | Org-level rules seeded by admin; not writable by agents |
-| `.run/openhive.db` | Runtime | SQLite: task queues, org tree, routing keywords, trigger dedup, trigger configs, channel interactions (24h retention, descendant-aware history for prompt injection) |
+| `.run/openhive.db` | Runtime | SQLite: task queues, org tree, routing keywords, trigger dedup, trigger configs, channel interactions (24h retention, descendant-aware history for prompt injection), sender_trust, trust_audit_log |
 | `.run/teams/{name}/` | Team (cwd) | Team directory and working directory; contains config, rules, skills, memory; tool guards enforce boundaries |
 | `.run/teams/{name}/org-rules/` | Team + descendants | Rules that cascade to this team's sub-teams |
 | `.run/teams/{name}/team-rules/` | Team only | Rules for this team; do not cascade |
@@ -224,7 +231,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | Component | ~Lines | Purpose |
 |---|---|---|
 | Channel adapters (WebSocket, Discord, CLI) | ~500 | Receive messages, progressive response protocol, notification routing |
-| `sessions/tools/org-tools.ts` | ~350 | 10 org tools as inline AI SDK `tool()` definitions (spawn_team, delegate_task, escalate, etc.) |
+| `sessions/tools/org-tools.ts` | ~350 | 13 org tools as inline AI SDK `tool()` definitions (spawn_team, delegate_task, escalate, etc.) |
 | `sessions/tools/trigger-tools.ts` | ~180 | 6 trigger tools as inline `tool()` definitions |
 | `sessions/tools/browser-tools.ts` | ~200 | 8 browser tools calling BrowserRelay directly |
 | `sessions/tools/web-fetch-tool.ts` | ~80 | Lightweight HTTP fetch with SSRF guards |
@@ -236,10 +243,18 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | `sessions/ai-engine.ts` + `provider-registry.ts` | ~250 | AI SDK streamText() runner, multi-provider registry |
 | `sessions/tools/` (6 tools + guards + audit) | ~400 | Built-in Read/Write/Edit/Glob/Grep/Bash tools with inline security guards |
 | `sessions/skill-loader.ts` + `subagent-factory.ts` + `prompt-builder.ts` | ~250 | Load skills/*.md, create subagent tool definitions, assemble system prompt |
-| State persistence (SQLite + Drizzle ORM) | ~400 | 12+ tables: org_tree, scope_keywords, task_queue, trigger_dedup, log_entries, escalation_correlations, trigger_configs, channel_interactions, topics, memories, memory_chunks, embedding_cache (+ FTS5 virtual table) |
+| State persistence (SQLite + Drizzle ORM) | ~400 | 14+ tables: org_tree, scope_keywords, task_queue, trigger_dedup, log_entries, escalation_correlations, trigger_configs, channel_interactions, topics, memories, memory_chunks, embedding_cache, sender_trust, trust_audit_log (+ FTS5 virtual table) |
 | `sessions/tools/skill-repo-tool.ts` | ~120 | `search_skill_repository` tool: queries Vercel skills ecosystem (skills.sh) for matching skills (see [[Skill-Repository]]) |
 | `topic-classifier.ts` | ~100 | Server-side topic classification for conversation threading (see [[Conversation-Threading]]) |
 | `topic-registry.ts` | ~80 | Topic lifecycle management, state transitions, SQLite persistence (see [[Conversation-Threading]]) |
+| `channels/trust-gate.ts` | ~180 | TrustGate: evaluates sender trust level, rejects untrusted inbound messages before classification |
+| `storage/stores/sender-trust-store.ts` | ~100 | CRUD operations for the sender_trust table |
+| `storage/stores/trust-audit-store.ts` | ~80 | Append-only writes to the trust_audit_log table |
+| `config/trust-policy.ts` | ~60 | Zod schema + loader for trust policy configuration from channels.yaml |
+| Trust tool handlers (3 tools) | ~100 | get_sender_trust, set_sender_trust, list_trust_audit — inline tool definitions |
+| System rules: `sender-trust.md` | ~30 | LLM decision framework for sender trust evaluation |
+| Dashboard API routes (`api/routes.ts`) | ~300 | Read-only HTTP endpoints for admin dashboard views |
+| Dashboard static files (`public/`) | — | Static HTML/CSS/JS assets for the dashboard UI |
 | Credential scrubbing + secrets | ~150 | `scrubSecrets()` + `scrubCredentialsFromContent()` in credential-scrubber.ts, `SecretString` class |
 | System rules: `tool-guidelines.md` | ~80 | LLM decision framework for tool selection (see [[Tool-Guidelines]]) |
 | System rules: `task-workflow.md` | ~60 | Structured task lifecycle phases (see [[Task-Workflow]]) |
@@ -257,7 +272,8 @@ src/
 │   ├── router.ts                  # Routes messages/responses, tracks channelId → adapter ownership
 │   ├── ws-adapter.ts              # WebSocket adapter: progressive protocol (ack/progress/response)
 │   ├── discord-adapter.ts         # Discord.js adapter: message chunking, notification channels
-│   └── cli-adapter.ts             # stdin/stdout adapter for local development
+│   ├── cli-adapter.ts             # stdin/stdout adapter for local development
+│   └── trust-gate.ts              # TrustGate: sender trust evaluation + rejection
 ├── sessions/
 │   ├── task-consumer.ts           # Polls task queue, spawns sessions, routes notifications
 │   ├── message-handler.ts         # Channel message → AI SDK streamText() → response
@@ -269,7 +285,7 @@ src/
 │   ├── team-registry.ts           # Tracks active team sessions
 │   └── tools/                     # Built-in tools + inline organization tools
 │       ├── read.ts, write.ts, edit.ts, glob.ts, grep.ts, bash.ts  # Built-in file/shell tools
-│       ├── org-tools.ts           # 10 org tools as inline AI SDK tool() definitions
+│       ├── org-tools.ts           # 13 org tools as inline AI SDK tool() definitions
 │       ├── trigger-tools.ts       # 6 trigger tools as inline tool() definitions
 │       ├── browser-tools.ts       # 8 browser tools calling BrowserRelay directly
 │       ├── web-fetch-tool.ts      # Lightweight HTTP fetch with SSRF guards
@@ -283,6 +299,9 @@ src/
 │       │                          # enable-trigger, disable-trigger, list-triggers,
 │       │                          # test-trigger, get-credential, update-team,
 │       │                          # update-trigger, etc.
+│       ├── get-sender-trust.ts    # Handler: look up sender trust level
+│       ├── set-sender-trust.ts    # Handler: update sender trust level
+│       └── list-trust-audit.ts    # Handler: query trust audit log
 ├── triggers/
 │   ├── engine.ts                  # TriggerEngine: per-team handler registry, circuit breaker
 │   ├── dedup.ts                   # SQLite-backed event deduplication
@@ -292,10 +311,14 @@ src/
 │   ├── database.ts                # better-sqlite3 + Drizzle ORM setup
 │   ├── schema.ts                  # SQLite table definitions (includes memory, topics, and search index tables)
 │   └── stores/                    # OrgStore, TaskQueueStore, TriggerStore, TriggerConfigStore,
-│                                  # LogStore, EscalationStore, MemoryStore, InteractionStore
+│                                  # LogStore, EscalationStore, MemoryStore, InteractionStore,
+│                                  # SenderTrustStore, TrustAuditStore
+│       ├── sender-trust-store.ts  # CRUD for sender_trust table
+│       └── trust-audit-store.ts   # Append-only writes to trust_audit_log
 ├── config/
 │   ├── loader.ts                  # YAML loaders with Zod validation
-│   └── validation.ts              # Zod schemas for all config files
+│   ├── validation.ts              # Zod schemas for all config files
+│   └── trust-policy.ts            # Zod schema + loader for trust policy from channels.yaml
 ├── logging/
 │   ├── logger.ts                  # AppLogger: structured logging with Pino + SQLite dual output
 │   └── credential-scrubber.ts     # scrubSecrets() — scrubs secret values from logs and agent output
@@ -308,8 +331,11 @@ src/
 │   ├── errors.ts                  # ConfigError, domain error types, errorMessage() utility
 │   ├── credential-utils.ts       # extractStringCredentials() — centralized credential extraction
 │   └── safe-json.ts              # safeJsonParse<T>() — JSON.parse with error logging
-└── recovery/
-    └── startup-recovery.ts        # Crash recovery: re-queue pending tasks, clean up orphans
+├── recovery/
+│   └── startup-recovery.ts        # Crash recovery: re-queue pending tasks, clean up orphans
+├── api/
+│   └── routes.ts                  # Dashboard read-only HTTP endpoints
+└── public/                        # Dashboard static HTML/CSS/JS assets
 ```
 
 Guards are implemented as inline wrappers inside each tool's `execute()` function -- both built-in tools (read, write, edit, glob, grep, bash) and organization tools (spawn_team, delegate_task, etc.). Shared guard functions in `guards.ts` (e.g., `assertCallerIsParent`, `assertBrowserEnabled`) enforce hierarchy and capability invariants. This replaces the previous SDK hook system with direct enforcement at the tool level.
@@ -335,3 +361,5 @@ Guards are implemented as inline wrappers inside each tool's `execute()` functio
 | Session engine | Vercel AI SDK 6 (`ai@^6`) | Multi-provider support, explicit tool control via `tool()`, `@ai-sdk/mcp` for external MCP servers only, subagents via `generateText()`. |
 | Skill discovery | Vercel skills ecosystem integration (ADR-26) | Search skills.sh → download SKILL.md → tailor to OpenHive format → test. See [[Skill-Repository]]. |
 | Conversation threading | Topic-based parallel sessions (ADR-27) | Server-side classification, per-topic `streamText()`, WebSocket multiplexing. See [[Conversation-Threading]]. |
+| Inbound trust model | TrustGate with per-sender policy (ADR-30) | All inbound messages gated by sender trust level before classification. Policy in channels.yaml, state in SQLite. Append-only audit log. |
+| Admin dashboard | Read-only operational views (ADR-31) | Static + API dashboard for admins. Queries SQLite directly. No write path, no authentication bypass. |

@@ -1,0 +1,207 @@
+# Admin Dashboard
+
+Operator dashboard for observing OpenHive system state. The agent acts; the dashboard observes. Purpose-built views over the SQLite data model -- not a SQL browser, not a config editor.
+
+> See [[Architecture]] for system overview, [[Architecture-Decisions#ADR-31]] for rationale, and [[Scenarios#14]] for an operational walkthrough.
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Technology Stack](#technology-stack)
+- [REST API Endpoints](#rest-api-endpoints)
+- [Dashboard Views](#dashboard-views)
+- [Frontend File Structure](#frontend-file-structure)
+- [Visual Design](#visual-design)
+- [Deliberately Excluded from v1](#deliberately-excluded-from-v1)
+- [Cross-References](#cross-references)
+
+---
+
+## Overview
+
+The admin dashboard is a read-only operator tool served from the same Docker container as the main process. It provides consolidated views of system health, org structure, task queues, logs, memories, triggers, and conversation history -- everything an operator needs to diagnose issues without running SQLite queries or CLI commands.
+
+The only write operation is trigger enable/disable toggling. All other mutations go through the agent via normal channels.
+
+**Access model:** Local-only. No authentication. For remote access, front the dashboard with a reverse proxy that provides auth (Traefik, Cloudflare Tunnel, or similar).
+
+---
+
+## Technology Stack
+
+| Aspect | Choice | Rationale |
+|---|---|---|
+| Frontend | Vanilla HTML/CSS/JS | No React, no Vue, no build step, no npm on frontend |
+| Serving | Fastify via `@fastify/static` | Serves `/app/public/` directory; no companion container |
+| API | REST under `/api/v1` | JSON responses; reuses existing SQLite data access layer |
+| Container | Same Docker container | No additional infrastructure; dashboard is a static asset |
+| Auth | None | Local-only tool; reverse proxy for remote access |
+
+Zero frontend build toolchain. Files in `/app/public/` are served as-is. The API routes import existing store instances from `OrgToolContext` -- no new data access code beyond query composition.
+
+---
+
+## REST API Endpoints
+
+All endpoints are mounted under `/api/v1`. Responses are JSON. The API is read-only except for trigger state toggling.
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/api/v1/overview` | GET | Health + aggregated stats (uptime, SQLite size, team count, queue depth) |
+| `/api/v1/teams` | GET | Org tree with aggregated stats per team |
+| `/api/v1/teams/:name` | GET | Single team detail (config, scope, queue, active sessions) |
+| `/api/v1/tasks` | GET | Paginated tasks (`team`, `status`, `type`, `limit`, `offset` query params) |
+| `/api/v1/tasks/:id` | GET | Single task detail |
+| `/api/v1/tasks/stats` | GET | Counts by status, type, and priority |
+| `/api/v1/logs` | GET | Paginated log entries (`level`, `team`, `since`, `search`, `limit` query params) |
+| `/api/v1/memories` | GET | Paginated memories (`team`, `type`, `search`, `limit` query params) |
+| `/api/v1/memories/:id/chain` | GET | Supersede chain for a memory (full lineage) |
+| `/api/v1/triggers` | GET | All triggers (`team`, `state` filters) |
+| `/api/v1/triggers/:id/enable` | POST | Enable a trigger (pending/disabled -> active) |
+| `/api/v1/triggers/:id/disable` | POST | Disable a trigger (active -> disabled) |
+| `/api/v1/topics` | GET | Conversation topics (`state` filter) |
+| `/api/v1/interactions` | GET | Message history (`channel`, `team`, `limit` query params) |
+
+**Query patterns:** Pagination uses `limit` + `offset`. Filtering uses query parameters. All endpoints return `{ data, total?, error? }` envelopes.
+
+**Future:** `/api/v1/trust/audit` (GET) -- trust audit log with `since`, `decision`, `limit` filters. Deferred until the trust model ships.
+
+---
+
+## Dashboard Views
+
+Seven views ship in v1. Each corresponds to a primary data domain and one or more API endpoints.
+
+### 1. System Health Overview
+
+Aggregated system state at a glance.
+
+- Uptime, SQLite database size, total team count
+- Queue backlogs (pending/running tasks across all teams)
+- Trigger health (active count, recent failures, circuit-breaker trips)
+- Auto-refreshes on a configurable interval
+
+### 2. Live Org Tree
+
+Visual hierarchy of the team structure.
+
+- Tree rendering of parent-child relationships from `OrgStore`
+- Per-node: team status, queue depth, scope keywords
+- Expand/collapse with drill-down to team detail
+
+### 3. Task Queue Dashboard
+
+Operational view of the task pipeline.
+
+- Pending, running, completed, and failed tasks
+- Filters: team, task type, priority, status
+- Sortable columns with pagination
+- Task detail on click (full task record, delegator, result)
+
+### 4. Log Viewer
+
+Structured log search over the `log_entries` table.
+
+- Filters: level, team, time range, free-text search
+- Expanded view shows full `context` JSON (team, taskId, tool name, duration)
+- Level-based color coding (error = red, warn = amber, info = neutral)
+
+### 5. Memory Browser
+
+Browse and inspect the memory system.
+
+- Filter by team and memory type (identity, lesson, decision, context, reference, historical)
+- View supersede chains: select a memory, see its full lineage via `/memories/:id/chain`
+- Badges distinguish injected types (identity, lesson, decision, context) from search-only types (reference, historical)
+
+### 6. Trigger Manager
+
+View and manage trigger state machines.
+
+- All triggers with current state (pending, active, disabled), type, failure count
+- Filter by team and state
+- Enable/disable toggles -- the only write operation in the dashboard
+- Failure count and circuit-breaker status visible per trigger
+
+### 7. Conversation History
+
+Message flow and topic lifecycle.
+
+- Inbound and outbound messages with timestamps
+- Topic states (open, resolved, stale) with filter
+- Channel activity breakdown (WebSocket, Discord, CLI)
+
+**Future:** Trust Audit Viewer for the `trust_audit_log` table. Deferred until the trust model ships.
+
+---
+
+## Frontend File Structure
+
+```
+public/
+  index.html                   # SPA shell with nav
+  css/dashboard.css            # Single stylesheet, CSS custom properties
+  js/
+    app.js                     # Hash router, nav, shared utilities
+    views/
+      health.js                # System Health Overview
+      org-tree.js              # Live Org Tree
+      tasks.js                 # Task Queue Dashboard with filters
+      logs.js                  # Log Viewer with filters
+      memories.js              # Memory Browser with supersede chains
+      triggers.js              # Trigger Manager (enable/disable)
+      conversations.js         # Conversation History
+    components/
+      table.js                 # Reusable sortable/filterable table
+      tree.js                  # Tree renderer for org hierarchy
+      filters.js               # Filter bar component
+      toast.js                 # Toast notifications
+```
+
+Hash-based routing (`#/health`, `#/tasks`, etc.) -- no server-side routing required. Each view module exports a `render(container)` function called by the router.
+
+---
+
+## Visual Design
+
+Premium dark theme with glassmorphism aesthetics. No external CSS frameworks -- hand-crafted CSS.
+
+| Property | Value |
+|---|---|
+| Theme | Dark with CSS custom properties for theming |
+| Cards | Glassmorphism: `backdrop-filter: blur()`, semi-transparent backgrounds |
+| Animations | Smooth transitions on view changes and data refresh |
+| Typography | Monospace accent font for data and metrics |
+| Status indicators | Glow effects color-coded by state |
+| Layout | Responsive, optimized for tablet monitoring |
+
+All visual tokens are CSS custom properties, making it straightforward to add a light theme or adjust branding without touching component code.
+
+---
+
+## Deliberately Excluded from v1
+
+| Exclusion | Reason |
+|---|---|
+| Rule/config editing | Too dangerous without a governance UI; agents manage rules through normal channels |
+| Raw SQL browser | Structured views cover 95% of operator needs; raw SQL risks accidental mutations |
+| Team creation/deletion | Should go through the agent for governance enforcement |
+| Build toolchain | Zero npm on frontend; files served as-is |
+| Authentication | Local-only tool; reverse proxy for remote access |
+
+These are intentional scope boundaries, not missing features. Each was evaluated and deferred to avoid scope creep and security surface area.
+
+---
+
+## Cross-References
+
+- [[Architecture]] -- system overview, code inventory, data layout
+- [[Architecture-Decisions#ADR-31]] -- dashboard architectural decision
+- [[Organization-Tools]] -- `OrgToolContext` provides the store instances used by API routes
+- [[Memory-System]] -- `memories` / `memory_chunks` schema for the Memory Browser
+- [[Logging]] -- `log_entries` schema for the Log Viewer
+- [[Triggers]] -- trigger state machine, circuit breaker, management tools
+- [[Conversation-Threading]] -- topic lifecycle for the Conversation History view
+- [[Scenarios#14]] -- Admin Dashboard Access walkthrough

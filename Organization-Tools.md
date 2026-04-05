@@ -19,6 +19,7 @@ interface OrgToolContext {
   triggerEngine: TriggerEngine;    // runtime trigger management
   runDir: string;             // .run/ directory path
   browserRelay?: BrowserRelay;     // present only if team has browser: config
+  senderTrustStore: SenderTrustStore; // sender trust management (SQLite)
 }
 ```
 
@@ -60,6 +61,11 @@ Direct function calls. No serialization. No HTTP roundtrip. The AI SDK calls `ex
 | `get_credential(key)` | Retrieve a credential value at runtime | Returns the raw value from the team's `config.yaml` credentials section. Never logged or exposed in prompts. |
 | `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
 | `shutdown_team(name, cascade?)` | End a child team's session and clean up all team data | Terminates session. Deletes all team-scoped DB rows (including `memories`, `memory_chunks`). Removes `.run/teams/{name}/` directory. With `cascade: true`, recursively shuts down all descendants depth-first. |
+| `add_trusted_sender(channel_type, sender_id, channel_id?, trust_level?)` | Grant trust to a sender on a channel. Writes to `sender_trust` table with `granted_by="admin"`. | Validates `channel_type` exists. |
+| `revoke_sender_trust(channel_type, sender_id, channel_id?)` | Remove trust or explicitly deny a sender. Revoking removes the row; denying sets `trust_level="denied"`. | Validates sender exists in DB. |
+| `list_trusted_senders(channel_type?, trust_level?)` | View trust status across channels. Read-only query on `sender_trust` table. | None (read-only). |
+
+> **Note:** The trust management tools (`add_trusted_sender`, `revoke_sender_trust`, `list_trusted_senders`) are available to the main agent only. Child teams cannot manage sender trust.
 
 ### memory-tools.ts
 

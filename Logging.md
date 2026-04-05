@@ -27,6 +27,7 @@ Every operation produces structured log entries:
 - **Rule loading:** which rules loaded, cascade order, any conflicts detected
 - **Organization tool operations:** tool calls, server connections/disconnections
 - **Errors:** full stack traces, context, affected team/task/agent
+- **Trust evaluation decisions:** TrustGate logs allowed/denied decisions with sender_id, channel_type, and reason to the `trust_audit_log` table
 
 ## Transports (Dual Output)
 

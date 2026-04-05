@@ -30,7 +30,7 @@ that are structurally identical to itself.
 ## Cooperative Isolation
 
 Teams operate within workspace boundaries enforced by hooks. Cross-team communication traverses
-the org tree through parent-child channels. No shortcuts unless explicitly defined in rules.
+the org tree through parent-child channels. No shortcuts unless explicitly defined in rules. The cooperative isolation model extends to inbound message validation — the `TrustGate` component evaluates sender trust at the perimeter before any LLM processing begins (see [[Architecture-Decisions#ADR-30]]).
 
 ## Disposable Sessions, Durable State
 

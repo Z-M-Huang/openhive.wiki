@@ -92,8 +92,19 @@ The `ChannelRouter` sits between adapters and the message handler:
 
 1. Each adapter registers a message callback via `onMessage`
 2. When a message arrives, the router records `channelId → adapter` in its `#channelOwners` map
-3. The router forwards the message to the application handler
-4. Responses are sent back through the owning adapter via `sendResponse(channelId, content)`
+3. The message passes through **TrustGate** for sender trust evaluation — the gate checks the sender's identity against the channel's trust policy and either allows the message to proceed or rejects it before any LLM processing occurs (see [[Architecture-Decisions#ADR-30]])
+4. If allowed, the router forwards the message to `TopicClassifier` and then to the application handler
+5. Responses are sent back through the owning adapter via `sendResponse(channelId, content)`
+
+### Sender ID per Adapter
+
+Each adapter extracts a `senderId` that TrustGate uses for trust evaluation:
+
+| Adapter | senderId | Source | Notes |
+|---|---|---|---|
+| `CLIAdapter` | `local` | Hardcoded | Always trusted — no trust evaluation needed. CLI is a local-only interface. |
+| `DiscordAdapter` | `message.author.id` | Discord snowflake | Unique per Discord user (e.g., `291730823...`). Evaluated against the channel's trust policy. |
+| `WsAdapter` | `X-Sender-Id` header | WebSocket upgrade request | Required for channels with a deny policy. Assertion-based — suitable for internal/trusted networks only. Not cryptographically verified. |
 
 ### Notification Routing
 
@@ -142,5 +153,7 @@ All adapters contribute to the `channel_interactions` SQLite table via `Interact
 | Async task notification | `task-consumer.ts` | direction=`outbound`, channelId (from sourceChannelId), teamId (child team), contentSnippet |
 
 Intermediate WS frames (ack, progress) are **not** logged — only the final response.
+
+The `channel_interactions` table also includes a `trust_decision` column that records the TrustGate verdict for each inbound message (`allowed` or `denied`). Denied messages are logged but never forwarded to TopicClassifier or the LLM.
 
 Interactions are retained for 24 hours and cleaned up by a periodic interval in `index.ts`. They feed back into agent context via `buildConversationHistorySection()` in the system prompt, giving agents awareness of prior channel conversation.

@@ -17,6 +17,7 @@ This is an explicit design choice: the trust boundary is the container. Within i
 | Shared data | Explicit `.run/shared/` directory | Teams must explicitly place files there; not in any team's cwd |
 | Credential protection | SecretString class + audit wrappers + scrubber | Defense in depth: class wrapping + `withAudit()` tool wrappers + transport-layer scrubbing |
 | SSRF protection | URL validator on browser tools | Private/reserved IPs blocked regardless of domain allowlist configuration |
+| Inbound sender trust | TrustGate (channels.yaml policy + SQLite `sender_trust`) | Between ChannelRouter and TopicClassifier; code-enforced, not LLM-dependent |
 
 ## Team Directory Paths
 
@@ -41,5 +42,6 @@ Invariant enforcement uses three layers:
 2. **Tool handler validation** -- Organization tools validate caller identity, parent-child relationships; browser tools enforce SSRF protection and domain allowlists
 3. **Credential scrubbing** -- `withAudit()` wrappers + `scrubSecrets()` strip secret values from all tool inputs/outputs before logging
 4. **Post-execution audit** -- structured logging of all operations with duration, tool name, and result summary
+5. **Inbound trust gating** -- TrustGate evaluates all inbound messages against sender trust policy before any LLM processing. Code-enforced, not LLM-dependent (see [[Architecture-Decisions#ADR-30]]).
 
 No single layer is trusted alone.

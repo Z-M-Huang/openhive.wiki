@@ -13,13 +13,25 @@ sequenceDiagram
     participant User
     participant Adapter as Channel Adapter<br/>(WS / Discord / CLI)
     participant Router as ChannelRouter
+    participant TG as TrustGate
     participant TC as TopicClassifier
     participant Main as Main Agent Session<br/>(per-topic)
 
     User->>Adapter: Send message ({content: "..."})
     Adapter->>Router: onMessage(channelId, content)
     Router->>Router: Record channelId → adapter
-    Router->>TC: classify(content, activeTopics)
+    Router->>TG: evaluate(channelType, senderId)
+    Note over TG: denylist → DB → allowlist<br/>→ overrides → policy → default
+    alt CLI channel
+        Note over TG: Always trusted (hardcoded)
+        TG->>TC: allow
+    else Allowed
+        TG->>TC: allow
+    else Denied (explicit denylist)
+        TG-->>Adapter: silent deny (no response)
+    else Denied (unknown sender)
+        TG-->>Adapter: static "Not authorized" response
+    end
     TC->>TC: 0 topics: new | 1: agent evaluates | 2+: LLM call
     TC->>Main: handleMessage(content, sourceChannelId, topicId)
     Main->>Main: streamText() begins (topic-scoped)
@@ -29,9 +41,10 @@ sequenceDiagram
 1. User sends a message via WebSocket, Discord, or CLI
 2. The channel adapter receives it and forwards to the `ChannelRouter`
 3. The router records which adapter owns the `channelId` (for response routing)
-4. The `TopicClassifier` determines which topic the message belongs to (see [[Conversation-Threading]])
-5. The message reaches the per-topic main agent session's `handleMessage()` with `sourceChannelId` and `topicId` attached
-6. The LLM begins processing; the **ack** is sent when the first assistant text appears (not before LLM execution)
+4. The router forwards the message to **TrustGate**, which evaluates sender trust using a strict 6-step chain: denylist check → `sender_trust` DB lookup → allowlist check → channel-specific overrides → channel-level policy → default policy. The first match wins. CLI always passes (hardcoded escape hatch). Denied messages never reach the LLM — explicitly denylisted senders receive silent deny; unknown senders receive a static "Not authorized" response. See [[Architecture-Decisions#ADR-30]]
+5. The `TopicClassifier` determines which topic the message belongs to (see [[Conversation-Threading]])
+6. The message reaches the per-topic main agent session's `handleMessage()` with `sourceChannelId` and `topicId` attached
+7. The LLM begins processing; the **ack** is sent when the first assistant text appears (not before LLM execution)
 
 For channel adapter details, see [[Channel-Adapters]]. For `sourceChannelId` threading, see [[Channel-Adapters#Notification Routing]].
 
@@ -380,3 +393,4 @@ For the full topic classification, session management, and protocol details, see
 - [[Organization-Tools]] — Tool definitions, LLM-driven routing, task queue
 - [[Scenarios]] — Specific tool operation flows (spawn, delegate, trigger, etc.)
 - [[Rules-Architecture#Prompt Cache Boundary]] — Why system prompts are stable across sessions
+- [[Architecture-Decisions#ADR-30]] — TrustGate sender trust evaluation policy

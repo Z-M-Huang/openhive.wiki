@@ -67,6 +67,7 @@ Agents cannot modify or override system rules. The behavioral guidance rules are
 /app/system-rules/
 ├── tool-guidelines.md      # LLM decision framework for tool selection (see [[Tool-Guidelines]])
 ├── task-workflow.md         # Structured discover→plan→act→verify→done lifecycle (see [[Task-Workflow]])
+├── sender-trust.md         # Trust system: tools, policy, code-enforced invariants
 ├── ...                      # Other system rules (ethics, sdk-capabilities, escalation-policy, etc.)
 ```
 
@@ -330,6 +331,7 @@ For details on who can modify rules and the governance process, see [[Self-Evolu
 | Purpose | Path | Volume |
 |---|---|---|
 | System rules | baked into image | image |
+| Sender trust rules | `/app/system-rules/sender-trust.md` (baked into image) | image |
 | Admin org-rules | `/data/rules/*.md` | config volume |
 | Ancestor org-rules | `.run/teams/{name}/org-rules/*.md` | runtime workspace |
 | Team-only rules | `.run/teams/{name}/team-rules/*.md` | runtime workspace |

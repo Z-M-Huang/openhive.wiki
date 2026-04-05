@@ -13,6 +13,8 @@
 | Escalation correlation IDs | SQLite `escalation_correlations` | Track cross-team workflows |
 | Channel interactions (message log) | SQLite `channel_interactions` | Audit trail of channel I/O. Stores direction, channelId, userId/teamId, contentSnippet (2000 char cap), contentLength, topicId, createdAt. 24-hour retention enforced by periodic cleanup via `cleanOlderThan()`. |
 | Topics | SQLite `topics` | Topic names, state (active/idle/done), channel mapping. Used to rehydrate topic sessions after restart. See [[Conversation-Threading]]. |
+| Sender trust decisions | SQLite `sender_trust` | Persistent sender trust decisions. Global — NOT team-scoped. Survives `shutdown_team`. |
+| Trust audit log | SQLite `trust_audit_log` | Append-only security audit of all trust decisions. No auto-retention. Global. |
 
 ## What Is Removed on `shutdown_team`
 
@@ -25,7 +27,7 @@ When a team is shut down, **all** its team-scoped data is permanently deleted:
 - `channel_interactions` rows
 - `.run/teams/{name}/` directory (config, rules, skills, subagents)
 
-System-global tables (`trigger_dedup`, `log_entries`) are **not** affected by team shutdown.
+System-global tables (`trigger_dedup`, `log_entries`, `sender_trust`, `trust_audit_log`) are **not** affected by team shutdown. `sender_trust` and `trust_audit_log` are system-scoped, not team-scoped — trust decisions and their audit trail persist across all team lifecycles.
 
 With `cascade: true`, all descendant teams are cleaned depth-first before the parent.
 

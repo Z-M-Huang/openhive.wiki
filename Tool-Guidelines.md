@@ -46,6 +46,16 @@ Use `list_teams()` before every routing decision -- do not assume you know what 
 
 For tool definitions and parameters, see [[Organization-Tools#org-tools.ts]].
 
+### Trust Tools
+
+Trust tools manage the sender allowlist. These are main-agent-only tools — child teams cannot modify trust policy.
+
+- **`add_trusted_sender`** — grant a sender access to the system. Use when the operator explicitly approves a new sender or channel.
+- **`revoke_sender_trust`** — remove or deny a sender's access. Use when a sender should no longer be permitted, or to block a specific sender preemptively.
+- **`list_trusted_senders`** — audit the current trust list. Use before granting or revoking to understand the current state.
+
+Always confirm trust changes with the operator before executing. Cross-ref: [[Organization-Tools]] and [[Architecture-Decisions#ADR-30]].
+
 ### Trigger Tools
 
 Triggers create recurring or event-driven work. Always create triggers in `pending` state first, verify the configuration with `test_trigger()`, then `enable_trigger()`. Never create and enable in a single step.

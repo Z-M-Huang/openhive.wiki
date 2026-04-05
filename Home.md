@@ -34,3 +34,4 @@ See [[Architecture]] for the full technical reference.
 | [[Skill-Repository]] | Online skill discovery via Vercel skills ecosystem |
 | [[Conversation-Threading]] | Topic-based parallel conversations with server-side classification |
 | [[Scenarios]] | End-to-end operational walkthroughs |
+| [[Admin-Dashboard]] | Operator dashboard: health, org tree, tasks, logs, memory, triggers, conversations |
