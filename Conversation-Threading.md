@@ -101,48 +101,27 @@ Each active topic gets its own `handleMessage()` / `streamText()` session runnin
 
 ## Channel Protocol
 
-Each channel adapter handles topic multiplexing according to its transport capabilities.
+Topics are internal to OpenHive. All channel adapters send flat messages — no adapter uses external threading features (Discord threads, CLI prefixes, etc.). The server handles all topic routing internally; clients send plain messages and receive plain responses.
 
 ### WebSocket
 
-All server-to-client messages gain two new fields:
+Server-to-client messages include a `topic_name` field as informational context, allowing the client to display which topic a response relates to. Responses from multiple topics interleave on the wire.
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `topic_id` | TEXT | The topic this message belongs to |
-| `topic_name` | TEXT | Human-readable topic name |
-
-Responses from multiple topics **interleave on the wire**. The client is responsible for demultiplexing by `topic_id` and rendering each topic's stream separately.
-
-A new `topic_list` message type is added:
+A `topic_list` message type lets clients query active topics:
 
 | Type | Direction | Purpose |
 |------|-----------|---------|
 | `topic_list` | Server → Client | Sends the current list of topics (id, name, state) for the channel |
 
-**Client sends messages unchanged.** The client continues to send `{content: "..."}` with no topic metadata. The server classifies and routes. This preserves backward compatibility — existing clients that ignore `topic_id` and `topic_name` fields will still function (they will see interleaved responses from all topics in a single stream).
+**Client sends messages unchanged.** The client continues to send `{content: "..."}` with no topic metadata. The server classifies and routes.
 
 ### Discord
 
-Topics map directly to Discord's native thread system. When the `TopicClassifier` creates a new topic, the `DiscordAdapter` creates a new Discord thread in the originating channel. Subsequent messages in that thread are automatically routed to the corresponding topic. The Discord thread ID and the OpenHive topic ID are linked in the `topics` table.
+The Discord adapter sends flat channel messages. Topics are tracked internally — no Discord threads are created. Responses appear as regular messages in the watched channel.
 
 ### CLI
 
-Output from each topic is prefixed with the topic name:
-
-```
-[auth-feature] Researching WebAuthn libraries...
-[deploy-status] Last deployment: 2 hours ago, all healthy.
-[auth-feature] Found 3 candidate libraries. Comparing...
-```
-
-On input, users can optionally direct a message to a specific topic using an `@topic:` prefix:
-
-```
-@auth-feature: Use the passkeys approach instead
-```
-
-Without the prefix, the standard classification logic applies.
+The CLI adapter sends flat output. Topics are tracked internally with no output prefixes.
 
 ---
 
@@ -160,9 +139,7 @@ Without the prefix, the standard classification logic applies.
 
 ## Edge Cases
 
-**Multi-topic messages.** A user message may reference multiple active topics (e.g., "How does the auth feature affect the deployment?"). The classifier routes to the most relevant topic. If needed, that topic's session can reference information from other topics through the shared system prompt and tools — but it does not access another topic's conversation history directly.
-
-**Explicit topic switching.** Users can explicitly address a topic using adapter-specific mechanisms (CLI `@topic:` prefix, Discord thread navigation). Explicit addressing bypasses classification entirely and routes directly to the named topic.
+**Multi-topic messages.** A user message may reference multiple active topics (e.g., "How does the auth feature affect the deployment?"). The multi-topic classifier (`classifyTopics()`) can route a single message to multiple topics simultaneously. Each matched topic's session processes the message independently and returns its own response. The `TopicSessionManager` ensures same-topic requests are serialized while different topics run in parallel. If the classifier cannot determine relevant topics, it falls back to creating a new one.
 
 **Maximum concurrent topics.** A configurable limit (default: **5**) caps the number of active topics per channel. When the limit is reached, new topic creation is rejected and the user is informed which topics are active, with a suggestion to close finished topics. The limit prevents unbounded resource consumption from parallel sessions.
 

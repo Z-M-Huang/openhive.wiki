@@ -111,7 +111,7 @@ The `ChannelRouter` wraps each `adapter.connect()` call in a try-catch. If one a
 
 ## Discord Adapter
 
-When conversation threading is active, topics map to Discord native threads. A new topic creates a new thread in the watched channel; follow-up messages to that topic are sent within the thread. See [[Conversation-Threading#Channel Protocol]].
+Topics are internal to OpenHive — the Discord adapter sends flat channel messages. No Discord threads are created. See [[Conversation-Threading#Channel Protocol]].
 
 The Discord adapter connects via Discord.js and supports:
 
@@ -129,7 +129,7 @@ discord:
 
 ## CLI Adapter
 
-The CLI adapter reads from stdin and writes to stdout. It uses a fixed channel ID of `cli` and is enabled when no other adapters are configured (or via config). When multiple topics are active, output is prefixed with `[topic-name]` to distinguish responses. Users can optionally prefix input with `@topic-name:` to target a specific topic. See [[Conversation-Threading#Channel Protocol]].
+The CLI adapter reads from stdin and writes to stdout. It uses a fixed channel ID of `cli` and is enabled when no other adapters are configured (or via config). Topics are tracked internally — no output prefixes are used.
 
 ## Interaction Logging
 

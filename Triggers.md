@@ -113,7 +113,7 @@ Disabled triggers can be re-enabled via the `enable_trigger` tool.
 
 ## Notification Routing & Policy
 
-When a trigger fires, the originating channel ID is threaded through to the task queue via `sourceChannelId`. When conversation threading is active, a `topic_id` is also carried through for routing notifications to the correct topic thread (see [[Conversation-Threading]]). When the task completes, the notification is sent to the originating channel and topic.
+When a trigger fires, the originating channel ID is threaded through to the task queue via `sourceChannelId`. When conversation threading is active, a `topic_id` is also carried through for routing notifications to the correct topic (see [[Conversation-Threading]]). When the task completes, the notification is sent to the originating channel and topic.
 
 - **Keyword/message triggers**: notification goes to the channel (and topic, if available) where the triggering message was received
 - **Schedule triggers**: no originating channel or topic; `topic_id` is null. Notification routing depends on how the trigger was enabled

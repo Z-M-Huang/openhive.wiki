@@ -12,7 +12,7 @@
 | Trigger configurations (state, circuit breaker) | SQLite `trigger_configs` | Restore active triggers on restart |
 | Escalation correlation IDs | SQLite `escalation_correlations` | Track cross-team workflows |
 | Channel interactions (message log) | SQLite `channel_interactions` | Audit trail of channel I/O. Stores direction, channelId, userId/teamId, contentSnippet (2000 char cap), contentLength, topicId, createdAt. 24-hour retention enforced by periodic cleanup via `cleanOlderThan()`. |
-| Topics (conversation threads) | SQLite `topics` | Topic names, state (active/idle/done), channel mapping. Used to rehydrate topic sessions after restart. See [[Conversation-Threading]]. |
+| Topics | SQLite `topics` | Topic names, state (active/idle/done), channel mapping. Used to rehydrate topic sessions after restart. See [[Conversation-Threading]]. |
 
 ## What Is Removed on `shutdown_team`
 

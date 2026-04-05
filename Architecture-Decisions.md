@@ -451,8 +451,8 @@ Configuration files:
 - **Classification**: Server-side only. At 0 active topics, the message always starts a new topic (no LLM needed). At 1 active topic, the main agent evaluates during normal processing whether the message continues the current topic or starts a new one (no separate classification step). At 2+ active topics, a lightweight LLM call classifies the message to an existing topic or creates a new one.
 - **Parallel sessions**: Each topic gets its own main agent `streamText()` session. Child teams are unaware of topics — tasks queue normally.
 - **Storage**: New `topics` SQLite table (id, channel_id, name, description, state, created_at, last_activity). `task_queue` and `channel_interactions` gain `topic_id` column.
-- **Protocol**: All server→client messages include `topic_id`. WebSocket carries interleaved responses (client demuxes by `topic_id`). New `topic_list` message type.
-- **Adapters**: WebSocket = multiplexed. Discord = native threads. CLI = topic-labeled output.
+- **Protocol**: WebSocket carries interleaved responses with `topic_name` as informational context. New `topic_list` message type.
+- **Adapters**: All adapters send flat messages. Topics are internal — no external threading features (Discord threads, CLI prefixes). Multi-topic classifier can route a single message to multiple topics.
 - **Recovery**: Topics in SQLite; restart marks all sessions as `idle`; rehydrated on next message from `channel_interactions` history.
 
 **Consequences:**
