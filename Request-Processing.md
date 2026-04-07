@@ -11,7 +11,7 @@ For individual tool operations (spawn, delegate, trigger, etc.), see [[Scenarios
 ```mermaid
 sequenceDiagram
     participant User
-    participant Adapter as Channel Adapter<br/>(WS / Discord / CLI)
+    participant Adapter as Channel Adapter<br/>(WS / Discord)
     participant Router as ChannelRouter
     participant TG as TrustGate
     participant TC as TopicClassifier
@@ -22,10 +22,7 @@ sequenceDiagram
     Router->>Router: Record channelId → adapter
     Router->>TG: evaluate(channelType, senderId)
     Note over TG: denylist → DB → allowlist<br/>→ overrides → policy → default
-    alt CLI channel
-        Note over TG: Always trusted (hardcoded)
-        TG->>TC: allow
-    else Allowed
+    alt Allowed
         TG->>TC: allow
     else Denied (explicit denylist)
         TG-->>Adapter: silent deny (no response)
@@ -38,10 +35,10 @@ sequenceDiagram
     Main-->>Adapter: {type: "ack", topic_id: "t-abc123"} (first assistant text)
 ```
 
-1. User sends a message via WebSocket, Discord, or CLI
+1. User sends a message via WebSocket or Discord
 2. The channel adapter receives it and forwards to the `ChannelRouter`
 3. The router records which adapter owns the `channelId` (for response routing)
-4. The router forwards the message to **TrustGate**, which evaluates sender trust using a strict 6-step chain: denylist check → `sender_trust` DB lookup → allowlist check → channel-specific overrides → channel-level policy → default policy. The first match wins. CLI always passes (hardcoded escape hatch). Denied messages never reach the LLM — explicitly denylisted senders receive silent deny; unknown senders receive a static "Not authorized" response. See [[Architecture-Decisions#ADR-30]]
+4. The router forwards the message to **TrustGate**, which evaluates sender trust using a strict 6-step chain: denylist check → `sender_trust` DB lookup → allowlist check → channel-specific overrides → channel-level policy → default policy. The first match wins. Denied messages never reach the LLM — explicitly denylisted senders receive silent deny; unknown senders receive a static "Not authorized" response. See [[Architecture-Decisions#ADR-30]]
 5. The `TopicClassifier` determines which topic the message belongs to (see [[Conversation-Threading]])
 6. The message reaches the per-topic main agent session's `handleMessage()` with `sourceChannelId` and `topicId` attached
 7. The LLM begins processing; the **ack** is sent when the first assistant text appears (not before LLM execution)
@@ -281,7 +278,6 @@ Progress updates flow through the channel adapter's streaming protocol:
 
 - **WebSocket:** `{type: "ack"}` for first response, `{type: "progress"}` for intermediate updates, `{type: "response"}` for final
 - **Discord:** First assistant text as quick reply, subsequent updates as channel messages
-- **CLI:** Streamed to stdout
 
 The `ProgressUpdate` interface defines three kinds: `assistant_text` (LLM-generated text to user), `tool_active` (tool currently executing — defined but not yet emitted), and `tool_summary` (tool result summary). In practice, `assistant_text` and `tool_summary` are emitted. The main agent's regular text output becomes progress messages — it does not need a special "notify user" tool.
 

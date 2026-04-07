@@ -15,7 +15,7 @@ OpenHive v4 is a rules-first agentic system. Behavior lives in markdown rules; i
 - [[Memory-System]] -- Memory: search pipeline, embedding config, per-team isolation
 - [[SDK-Integration]] -- Session spawning, SDK options, on-demand team spawning
 - [[Isolation-Model]] -- Cooperative isolation, mechanisms, defense in depth
-- [[Channel-Adapters]] -- WebSocket protocol, Discord, CLI adapters, notification routing
+- [[Channel-Adapters]] -- WebSocket protocol, Discord adapters, notification routing
 - [[Triggers]] -- Trigger engine: types, config, execution flow, circuit breaker, notification routing
 - [[Logging]] -- Log levels, transports, credential scrubbing
 - [[Durability-Recovery]] -- Durable state, restart recovery, crash handling, backups
@@ -34,7 +34,7 @@ graph TB
 
         subgraph process["Main Process (TypeScript)"]
             bootstrap["Bootstrap"]
-            channels["Channel Adapters<br/>WebSocket / Discord / CLI"]
+            channels["Channel Adapters<br/>WebSocket / Discord"]
             trustgate["TrustGate<br/>Sender trust evaluation"]
             classifier["TopicClassifier<br/>(0 topics: skip, 1: agent evaluates,<br/>2+: lightweight LLM)"]
             dashboard["Dashboard<br/>Read-only admin views"]
@@ -42,7 +42,7 @@ graph TB
             skillrepo["Skill Repo Tool<br/>search_skill_repository"]
             hooks["Tool Guards + withAudit() Wrappers"]
             triggers["Trigger Engine"]
-            sqlite["SQLite State Store<br/>(14+ tables incl. topics)"]
+            sqlite["SQLite State Store<br/>(15+ tables incl. topics)"]
             memoryIndex["Memory Index<br/>(embedding + keyword search)"]
         end
 
@@ -103,7 +103,7 @@ Key points:
 
 ## Uniform Recursive Design
 
-Every team node in the hierarchy is structurally identical: a `streamText()` session with inline organization tools. The main agent differs from child teams in exactly one way -- it has channel adapters (WebSocket, Discord, CLI) attached.
+Every team node in the hierarchy is structurally identical: a `streamText()` session with inline organization tools. The main agent differs from child teams in exactly one way -- it has channel adapters (WebSocket, Discord) attached.
 
 ```mermaid
 graph TD
@@ -230,8 +230,9 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 
 | Component | ~Lines | Purpose |
 |---|---|---|
-| Channel adapters (WebSocket, Discord, CLI) | ~500 | Receive messages, progressive response protocol, notification routing |
-| `sessions/tools/org-tools.ts` | ~350 | 13 org tools as inline AI SDK `tool()` definitions (spawn_team, delegate_task, escalate, etc.) |
+| Channel adapters (WebSocket, Discord) | ~500 | Receive messages, progressive response protocol, notification routing |
+| `sessions/tools/org-tools.ts` | ~350 | 12 org tools as inline AI SDK `tool()` definitions (spawn_team, delegate_task, escalate, etc.) |
+| `sessions/tools/vault-tools.ts` | ~100 | 4 vault tools (vault_set, vault_get, vault_list, vault_delete) with write-access separation |
 | `sessions/tools/trigger-tools.ts` | ~180 | 6 trigger tools as inline `tool()` definitions |
 | `sessions/tools/browser-tools.ts` | ~200 | 8 browser tools calling BrowserRelay directly |
 | `sessions/tools/web-fetch-tool.ts` | ~80 | Lightweight HTTP fetch with SSRF guards |
@@ -243,7 +244,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | `sessions/ai-engine.ts` + `provider-registry.ts` | ~250 | AI SDK streamText() runner, multi-provider registry |
 | `sessions/tools/` (6 tools + guards + audit) | ~400 | Built-in Read/Write/Edit/Glob/Grep/Bash tools with inline security guards |
 | `sessions/skill-loader.ts` + `subagent-factory.ts` + `prompt-builder.ts` | ~250 | Load skills/*.md, create subagent tool definitions, assemble system prompt |
-| State persistence (SQLite + Drizzle ORM) | ~400 | 14+ tables: org_tree, scope_keywords, task_queue, trigger_dedup, log_entries, escalation_correlations, trigger_configs, channel_interactions, topics, memories, memory_chunks, embedding_cache, sender_trust, trust_audit_log (+ FTS5 virtual table) |
+| State persistence (SQLite + Drizzle ORM) | ~400 | 15+ tables: org_tree, scope_keywords, task_queue, trigger_dedup, log_entries, escalation_correlations, trigger_configs, channel_interactions, topics, memories, memory_chunks, embedding_cache, sender_trust, trust_audit_log, team_vault (+ FTS5 virtual table) |
 | `sessions/tools/skill-repo-tool.ts` | ~120 | `search_skill_repository` tool: queries Vercel skills ecosystem (skills.sh) for matching skills (see [[Skill-Repository]]) |
 | `topic-classifier.ts` | ~100 | Server-side topic classification for conversation threading (see [[Conversation-Threading]]) |
 | `topic-registry.ts` | ~80 | Topic lifecycle management, state transitions, SQLite persistence (see [[Conversation-Threading]]) |
@@ -272,7 +273,6 @@ src/
 │   ├── router.ts                  # Routes messages/responses, tracks channelId → adapter ownership
 │   ├── ws-adapter.ts              # WebSocket adapter: progressive protocol (ack/progress/response)
 │   ├── discord-adapter.ts         # Discord.js adapter: message chunking, notification channels
-│   ├── cli-adapter.ts             # stdin/stdout adapter for local development
 │   └── trust-gate.ts              # TrustGate: sender trust evaluation + rejection
 ├── sessions/
 │   ├── task-consumer.ts           # Polls task queue, spawns sessions, routes notifications
@@ -285,7 +285,8 @@ src/
 │   ├── team-registry.ts           # Tracks active team sessions
 │   └── tools/                     # Built-in tools + inline organization tools
 │       ├── read.ts, write.ts, edit.ts, glob.ts, grep.ts, bash.ts  # Built-in file/shell tools
-│       ├── org-tools.ts           # 13 org tools as inline AI SDK tool() definitions
+│       ├── org-tools.ts           # 12 org tools as inline AI SDK tool() definitions
+│       ├── vault-tools.ts         # 4 vault tools (vault_set, vault_get, vault_list, vault_delete)
 │       ├── trigger-tools.ts       # 6 trigger tools as inline tool() definitions
 │       ├── browser-tools.ts       # 8 browser tools calling BrowserRelay directly
 │       ├── web-fetch-tool.ts      # Lightweight HTTP fetch with SSRF guards
@@ -297,7 +298,7 @@ src/
 │   └── tools/                     # Handler logic (preserved): spawn-team, delegate-task,
 │       │                          # query-team, shutdown-team, create-trigger,
 │       │                          # enable-trigger, disable-trigger, list-triggers,
-│       │                          # test-trigger, get-credential, update-team,
+│       │                          # test-trigger, update-team,
 │       │                          # update-trigger, etc.
 │       ├── get-sender-trust.ts    # Handler: look up sender trust level
 │       ├── set-sender-trust.ts    # Handler: update sender trust level
@@ -363,3 +364,5 @@ Guards are implemented as inline wrappers inside each tool's `execute()` functio
 | Conversation threading | Topic-based parallel sessions (ADR-27) | Server-side classification, per-topic `streamText()`, WebSocket multiplexing. See [[Conversation-Threading]]. |
 | Inbound trust model | TrustGate with per-sender policy (ADR-30) | All inbound messages gated by sender trust level before classification. Policy in channels.yaml, state in SQLite. Append-only audit log. |
 | Admin dashboard | Read-only operational views (ADR-31) | Static + API dashboard for admins. Queries SQLite directly. No write path, no authentication bypass. |
+| Autonomous learning | Scope-based discovery with session corroboration (ADR-33) | Learning topics derived from scope_keywords. Trigger-only control (nightly, disabled by default). Cross-domain corroboration replaces static trust tiers. See [[Self-Evolution]]. |
+| Team data storage | SQLite team_vault with write-access separation | Single credential store, preserves read-only secret invariant, enables generic team state |

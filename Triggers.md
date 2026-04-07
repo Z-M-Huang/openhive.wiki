@@ -7,7 +7,7 @@ The Trigger Engine manages automated task dispatch via schedules, keyword detect
 | Type | Fires When | Example |
 |---|---|---|
 | `schedule` | Cron expression matches | `"0 9 * * *"` (daily at 9am) |
-| `message` | Message matches regex pattern in a channel | Regex on incoming Discord/CLI messages |
+| `message` | Message matches regex pattern in a channel | Regex on incoming Discord messages |
 | `keyword` | Specific keyword detected | `"deploy"`, `"incident"` |
 
 ## Trigger Management Tools
@@ -129,3 +129,27 @@ When a triggered task completes, the LLM decides whether to notify the originati
 **Fail-safe:** If the LLM response does not contain a valid `{"notify": ...}` JSON block, the system defaults to delivering the notification. This ensures that malformed or unexpected responses never silently suppress important results.
 
 The JSON block is **extracted and stripped** from the stored result text, so channel notifications and the task queue contain only the substantive content.
+
+### Learning Trigger
+
+A learning trigger drives the autonomous learning cycle for a team. Bootstrap creates a **disabled** learning trigger for every team (including the main team).
+
+```
+create_trigger(team, "learning-cycle", "schedule",
+  { cron: "0 2 * * *", jitter_minutes: hash(team_name) % 31 },
+  "Execute the learning-cycle skill",
+  "learning-cycle")
+```
+
+This creates a nightly trigger (every day at 2am base time) with per-team jitter. The jitter is a 0–30 minute offset derived deterministically from a hash of the team name, so each team fires at a stable but slightly different time. This prevents all teams from firing simultaneously and creating a burst of web requests.
+
+**Parent-only management.** The parent enables, disables, and updates the learning trigger. The team itself cannot modify its own learning schedule.
+
+- `enable_trigger(team, "learning-cycle")` — activates the trigger so it fires on the next scheduled time
+- `disable_trigger(team, "learning-cycle")` — stops future firings; if a learning session is currently in progress, it completes, but the next scheduled firing does not occur
+
+If the team determines it needs a schedule change or different focus areas, it uses `escalate()` to request the adjustment from its parent.
+
+**Non-notifying by default.** Schedule triggers have no `sourceChannelId`, so learning cycle results are not pushed to any channel. Results are stored in the task queue and the vault journal. This prevents routine learning activity from generating noise in communication channels.
+
+**Escalation for significant findings.** When the learning cycle discovers something that warrants attention (a critical update to a dependency, a security advisory, a significant change in the team's domain), the agent calls `escalate()` to notify its parent. The parent then decides whether to propagate the finding further or take action. Routine findings are stored silently — only significant discoveries trigger escalation.

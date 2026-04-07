@@ -70,7 +70,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 ### ADR-5: config.yaml for Team Manifest with Inline API Keys via Provider Profiles
 
-**Status:** Accepted (updated — `.env` files replaced by provider-resolver)
+**Status:** Accepted (updated — `.env` files replaced by provider-resolver; credentials section superseded by ADR-32)
 
 **Context:** Team configuration needs to specify scope, allowed tools, MCP servers, provider profile, and credentials. Storing secrets inline in config.yaml would risk accidental exposure in version control or log output. An earlier iteration stored actual secret values in per-team `/data/secrets/{team}.env` files; this was replaced in the three-tier data model (see ADR-17).
 
@@ -297,7 +297,7 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 Configuration files:
 - `/data/config/config.yaml` — System settings (log level)
 - `/data/config/providers.yaml` — API keys, model selection, provider profiles
-- `/data/config/channels.yaml` — Channel adapters (CLI, Discord)
+- `/data/config/channels.yaml` — Channel adapters (Discord, WebSocket)
 - `.run/teams/{name}/config.yaml` — Per-team config (generated at runtime)
 
 **Consequences:**
@@ -346,14 +346,14 @@ Configuration files:
 
 **Context:** ADR-20 introduced keyword-gated scope admission: a recursive CTE computed each team's "effective scope" (own keywords UNION descendants' keywords), and `delegate_task`/`query_team` rejected tasks whose description did not match any keyword. In practice, this created several problems: (1) keyword extraction from natural-language task descriptions was brittle and produced false rejections; (2) maintaining keyword lists added operator burden without proportional safety benefit; (3) the LLM already has the context to make better routing decisions than a keyword matcher.
 
-**Decision:** Remove the automated scope admission gate from `delegate_task` and `query_team`. Add a new `list_teams` tool that returns child teams with their descriptions, scope keywords, status, and queue depth. The parent LLM calls `list_teams` to inspect available teams, then makes the routing decision itself. Scope keywords remain in the `scope_keywords` SQLite table but serve as **routing hints** for the LLM, not as an automated gate. The effective scope recursive CTE is removed.
+**Decision:** Remove the automated scope admission gate from `delegate_task` and `query_team`. Add a new `list_teams` tool that returns child teams with their descriptions, scope keywords, status, and queue depth. The parent LLM calls `list_teams` to inspect available teams, then makes the routing decision itself. Scope keywords remain in the `scope_keywords` SQLite table but serve as **routing hints** for the LLM and **learning domain signal** for autonomous learning, not as an automated gate. The effective scope recursive CTE is removed.
 
 **Consequences:**
 - No more false rejections from keyword mismatches. The LLM routes based on full task context, team descriptions, and keywords together.
 - `delegate_task` and `query_team` no longer run scope validation — they only validate parent-child relationships. This simplifies the code path.
 - Routing quality depends on the LLM's judgment. A poorly prompted parent agent could route tasks to the wrong team. Mitigated by clear team descriptions and scope keywords as hints.
 - The `list_teams` tool adds a round-trip before delegation, but the cost is negligible compared to the task execution itself.
-- Scope keywords are still useful: they appear in `list_teams` output and help the LLM understand each team's domain without reading full configs.
+- Scope keywords are still useful: they appear in `list_teams` output, help the LLM understand each team's domain without reading full configs, and define the learning domain for autonomous learning.
 
 ---
 
@@ -452,7 +452,7 @@ Configuration files:
 - **Parallel sessions**: Each topic gets its own main agent `streamText()` session. Child teams are unaware of topics — tasks queue normally.
 - **Storage**: New `topics` SQLite table (id, channel_id, name, description, state, created_at, last_activity). `task_queue` and `channel_interactions` gain `topic_id` column.
 - **Protocol**: WebSocket carries interleaved responses with `topic_name` as informational context. New `topic_list` message type.
-- **Adapters**: All adapters send flat messages. Topics are internal — no external threading features (Discord threads, CLI prefixes). Multi-topic classifier can route a single message to multiple topics.
+- **Adapters**: All adapters send flat messages. Topics are internal — no external threading features (e.g. Discord threads). Multi-topic classifier can route a single message to multiple topics.
 - **Recovery**: Topics in SQLite; restart marks all sessions as `idle`; rehydrated on next message from `channel_interactions` history.
 
 **Consequences:**
@@ -512,7 +512,7 @@ See [[Memory-System]] for full schema, tool specifications, and search pipeline.
 
 **Status:** Accepted
 
-**Context:** Currently all inbound messages are processed without sender validation. Any user who can reach a channel adapter (Discord, WebSocket, CLI) can inject messages that the main agent processes as legitimate input. This creates a prompt injection risk from untrusted sources — a malicious sender on a public Discord server could craft messages that manipulate agent behavior, exfiltrate data via tool calls, or trigger unintended delegations. There is no mechanism to distinguish trusted operators from unknown or explicitly denied senders.
+**Context:** Currently all inbound messages are processed without sender validation. Any user who can reach a channel adapter (Discord, WebSocket) can inject messages that the main agent processes as legitimate input. This creates a prompt injection risk from untrusted sources — a malicious sender on a public Discord server could craft messages that manipulate agent behavior, exfiltrate data via tool calls, or trigger unintended delegations. There is no mechanism to distinguish trusted operators from unknown or explicitly denied senders.
 
 **Decision:** Introduce a code-enforced TrustGate between ChannelRouter and TopicClassifier that evaluates every inbound message before it reaches the LLM. The trust policy is configured in `channels.yaml` under a `trust:` section:
 
@@ -520,8 +520,6 @@ See [[Memory-System]] for full schema, tool specifications, and search pipeline.
 trust:
   default_policy: deny
   channels:
-    cli:
-      policy: allow
     discord:
       policy: deny
       sender_allowlist: ["112233445566"]
@@ -531,17 +529,16 @@ trust:
           policy: allow
 ```
 
-CLI is always trusted (hardcoded escape hatch) regardless of the trust configuration — even if SQLite is inaccessible, CLI remains operational. Trust evaluation follows a strict 6-step order: (1) sender denylist check, (2) `sender_trust` database lookup, (3) sender allowlist check, (4) channel-specific overrides, (5) channel-level policy, (6) default policy. The first match wins.
+Trust evaluation follows a strict 6-step order: (1) sender denylist check, (2) `sender_trust` database lookup, (3) sender allowlist check, (4) channel-specific overrides, (5) channel-level policy, (6) default policy. The first match wins.
 
 Implementation adds ~550 lines of new TypeScript. Two new SQLite tables are created: `sender_trust` (columns: `channel_type`, `channel_id`, `sender_id`, `trust_level`, `granted_by`) for persistent per-sender trust grants, and `trust_audit_log` (append-only, no automatic retention) for recording all trust evaluation decisions. A `trust_decision` column is added to the existing `channel_interactions` table to record the outcome for each message. Three new org tools are provided: `add_trusted_sender`, `revoke_sender_trust`, and `list_trusted_senders`. A new system rule file `/app/system-rules/sender-trust.md` documents the trust model for agents.
 
 **Consequences:**
 - Backward compatible: if no `trust:` section is present in `channels.yaml`, all senders are allowed and a startup warning is logged advising the operator to configure trust policy
-- CLI escape hatch: CLI is always trusted even if SQLite is inaccessible, ensuring operators always have a way in
 - Two distinct rejection behaviors: unknown senders (no match in any allowlist or trust DB) receive a static "Not authorized" response; explicitly denied senders (matched in denylist) get silent deny (no response sent), preventing sender enumeration
 - All rejection responses are static templates from TrustGate code — rejected messages are never routed through the LLM, eliminating prompt injection risk from untrusted sources
 - WebSocket X-Sender-Id limitation: sender identity is assertion-based (the client declares its own ID via header), suitable for internal/trusted networks only — not a substitute for authentication
-- Failure modes: if SQLite is inaccessible, channels with `deny` policy fail closed (all messages rejected except CLI); CLI stays open as the operator escape hatch
+- Failure modes: if SQLite is inaccessible, channels with `deny` policy fail closed (all messages rejected). Operators can use Discord with an allowlisted sender or direct DB access as fallback
 
 ---
 
@@ -549,7 +546,7 @@ Implementation adds ~550 lines of new TypeScript. Two new SQLite tables are crea
 
 **Status:** Accepted
 
-**Context:** Operators currently have no visual interface for inspecting system state. Diagnosing issues requires direct SQLite queries, log file inspection, and CLI tool calls. As the system grows in complexity (org trees, task queues, triggers, memory entries, conversation threads), operators need a consolidated view of system health and runtime state without requiring CLI proficiency or database access.
+**Context:** Operators currently have no visual interface for inspecting system state. Diagnosing issues requires direct SQLite queries and log file inspection. As the system grows in complexity (org trees, task queues, triggers, memory entries, conversation threads), operators need a consolidated view of system health and runtime state without requiring database access.
 
 **Decision:** Add an admin dashboard served as vanilla HTML/CSS/JS by Fastify via `@fastify/static` from `/app/public/`. The dashboard communicates with the backend through a REST API mounted under `/api/v1`. The API is read-only with one exception: trigger enable/disable toggling. No authentication is implemented — the dashboard is designed for local-only access, with operators expected to use a reverse proxy for remote access scenarios. The dashboard runs in the same Docker container as the rest of the system, requiring no additional infrastructure.
 
@@ -559,3 +556,357 @@ Implementation adds ~550 lines of new TypeScript. Two new SQLite tables are crea
 - Excluded from v1: rule editing, raw SQL access, team CRUD operations, and authentication — these are deferred to avoid scope creep and security surface area in the initial release
 - Local-only access model means no auth code to maintain, but operators exposing the dashboard remotely without a reverse proxy will have an unauthenticated admin interface — this risk is accepted with clear documentation
 - `@fastify/static` adds one production dependency; the REST API reuses existing SQLite queries from the data access layer
+
+---
+
+### ADR-32: Team Vault
+
+**Status:** Accepted (Supersedes credentials section of ADR-5)
+
+**Context:** Teams need to persist two classes of data beyond the memory system: secrets (API keys, tokens) currently stored in config.yaml and accessed via the legacy credential accessor (now removed), and team state (operational config, cached data, learning progress) for which no storage mechanism exists. The memory system (ADR-29) is designed for knowledge that gets injected into prompts or searched semantically, not for machine-consumed operational state. Credentials in config.yaml are a filesystem artifact inconsistent with the SQLite-only direction (ADR-29). Simply moving them to a team-writable table would regress the security model — currently teams can only READ credentials via the legacy accessor, never write or delete them. The architecture also has three durable mediums (memory, files, and now vault), and teams need clear guidance on when to use which.
+
+**Decision:** Add a `team_vault` SQLite table with enforced write-access separation between secrets and team state.
+
+#### Schema
+
+```sql
+CREATE TABLE team_vault (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  team_name     TEXT NOT NULL,
+  key           TEXT NOT NULL,
+  value         TEXT NOT NULL,           -- JSON-encoded (handles strings, objects, arrays, numbers)
+  is_secret     INTEGER NOT NULL DEFAULT 0,  -- 1 = system-managed secret (team read-only)
+  updated_by    TEXT,                    -- 'system', 'migration', or session/correlation ID
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE UNIQUE INDEX idx_vault_entry ON team_vault(team_name, key);
+CREATE INDEX idx_vault_team ON team_vault(team_name);
+```
+
+#### Write-Access Separation
+
+| `is_secret` | Who can write | Who can read | Who can delete |
+|-------------|--------------|-------------|----------------|
+| `1` (secret) | System only: `spawn_team`, migration, admin API | Team via `vault_get` | System only: `shutdown_team` |
+| `0` (state) | Team via `vault_set` | Team via `vault_get` | Team via `vault_delete` |
+
+**Enforcement:** `vault_set` and `vault_delete` reject operations on `is_secret = 1` rows with a clear error: `"Secret entries are system-managed. Use spawn_team to update credentials."` This preserves the existing invariant that teams cannot modify their own credentials (identical to the config.yaml governance guard).
+
+#### Vault Tools (vault-tools.ts)
+
+| Tool | Purpose | Secret behavior |
+|------|---------|-----------------|
+| `vault_set(key, value)` | Store a team-state value. JSON-encoded. | Rejects if key exists with `is_secret = 1`. |
+| `vault_get(key)` | Retrieve a value. | Works for both secrets and state. Secret values scrubbed from audit logs. |
+| `vault_list()` | List all keys for the team. | Values omitted for `is_secret = 1` entries (keys shown). |
+| `vault_delete(key)` | Delete a team-state entry. | Rejects if key has `is_secret = 1`. |
+
+The legacy credential accessor is removed entirely. Teams use `vault_get(key)` to access both secrets and state. The implementation must scan `.run/teams/*/{skills,subagents,team-rules,org-rules}/*.md` for legacy credential accessor references and replace them with `vault_get` during the bootstrap migration step.
+
+#### Lifecycle Semantics
+
+| Event | Vault data | Notes |
+|-------|-----------|-------|
+| Session idle timeout | **Preserved** | Session stops, data stays in SQLite. Follows same model as ADR-16. |
+| Container restart | **Preserved** | SQLite survives restarts. Vault data recovered alongside memory, triggers, org tree. |
+| Explicit `shutdown_team` | **Deleted** | All team-scoped rows removed, same as memories, triggers, task queue. |
+| `shutdown_team(cascade: true)` | **Deleted recursively** | Same as above, depth-first for all descendants. |
+
+#### Credential Migration Procedure
+
+- **When**: At bootstrap, before any team sessions start
+- **How**: For each team with a `credentials:` section in config.yaml:
+  1. For each credential key-value pair:
+     - If key already exists in `team_vault`: **config.yaml wins** (operator may have updated it since last migration). UPDATE the vault row.
+     - If key does not exist: INSERT into `team_vault` with `is_secret = 1`, `updated_by = 'migration'`
+  2. Scan `.run/teams/{name}/{skills,subagents,team-rules,org-rules}/*.md` — replace legacy credential accessor calls with `vault_get`
+  3. Remove `credentials:` section from config.yaml
+  4. Write updated config.yaml
+- **Idempotent**: Safe to run multiple times. Config.yaml-wins rule prevents stale vault data.
+- **No fallback**: config.yaml is never checked for credentials post-migration.
+- **Fail-loud per team**: If migration fails for a team, log error and quarantine that team (skip it, let others start). Do NOT halt the entire bootstrap.
+- **Dry-run mode**: Implementation must support `--dry-run` flag that reports what would change without modifying anything. Operators run this before upgrading.
+
+`spawn_team` changes: When `spawn_team` receives `credentials` parameter, write to `team_vault` with `is_secret = 1`, `updated_by = 'system'` (instead of config.yaml). Bootstrap task instructions reference `vault_get` (the legacy credential accessor is no longer available).
+
+Credential scrubber integration: On `spawn_team`, credential values from `team_vault WHERE is_secret = 1` are extracted and registered with `SecretString[]` for the session. On session re-spawn after idle, re-read secrets from vault and rebuild `SecretString[]` set.
+
+#### Data Store Decision Tree
+
+Teams have three durable stores. Use this to decide:
+
+```
+Is this data a secret (API key, token, password)?
+  → YES: Vault (is_secret=1). Set by spawn_team or admin. Read via vault_get.
+  → NO: Continue...
+
+Should this appear in the agent's reasoning context (system prompt or search)?
+  → YES: Memory. Use lesson/decision/context (auto-injected) or reference/historical (search-only).
+  → NO: Continue...
+
+Is this machine-consumed operational state (config, progress tracking, cached data)?
+  → YES: Vault (is_secret=0). Read/write via vault_set/vault_get.
+  → NO: Continue...
+
+Is this a file artifact (generated code, reports, exports)?
+  → YES: Files in team workspace (.run/teams/{name}/).
+  → NO: Re-evaluate — it probably fits one of the above.
+```
+
+| Use Case | Store | Why |
+|----------|-------|-----|
+| API keys, tokens | Vault (`is_secret=1`) | Never in prompts, scrubbed, team read-only |
+| Service config, endpoints | Vault (`is_secret=0`) | Operational data, not knowledge |
+| Learning progression journal | Vault (`is_secret=0`) | Machine-consumed tracking state |
+| Learned best practices | Memory (`lesson`) | Auto-injected into prompts |
+| Team decisions with rationale | Memory (`decision`) | Auto-injected into prompts |
+| External doc URLs | Memory (`reference`) | Searchable knowledge |
+| Generated reports, exports | Files | Artifacts, not key-value state |
+
+**Consequences:**
+- Single source of truth for credentials (SQLite) replaces filesystem artifact (config.yaml)
+- Write-access separation preserves the existing invariant: teams cannot modify their own secrets
+- Generic team state storage enables structured operational data without misusing the memory system
+- Legacy credential accessor removal is a breaking change — mitigated by automated runtime artifact scanning during migration
+- Admin dashboard vault browser: show keys and metadata only, never show values for `is_secret = 1` entries (even masked)
+
+---
+
+### ADR-33: Autonomous Learning System
+
+**Status:** Accepted
+
+**Context:** Teams start with only bootstrap context and accumulate knowledge only through assigned tasks. Relevant external knowledge (best practices, tool updates, security advisories) goes undiscovered. Manual knowledge curation doesn't scale. The existing trigger engine (ADR-7) provides scheduling, the memory system (ADR-29) provides knowledge storage, and the self-evolution model provides a precedent for agents improving themselves.
+
+**Decision:** Add a system skill (`/app/system-rules/skills/learning-cycle.md`) that defines a structured learning workflow. A learning trigger is created for every team at bootstrap (disabled by default). The parent enables it via `enable_trigger` when the team is ready. The skill composes existing tools (`web_fetch`, browser tools, memory tools, vault tools) — no new tools or tables.
+
+#### Session-Based Source Validation
+
+Confidence is determined by **cross-domain corroboration** — how many different root domains independently confirm a finding.
+
+| Independent Root Domains | Confidence | Storage Type |
+|--------------------------|------------|--------------|
+| 3+ different root domains | high | lesson |
+| 2 different root domains | medium | lesson (if meets `min_confidence`) |
+| 1 source only | low | reference only |
+
+**Key rules:**
+
+- **Different root domains required.** `docs.loggly.com` and `community.loggly.com` are subdomains of the same root (`loggly.com`) and count as ONE domain. `loggly.com` and `stackoverflow.com` are two different root domains.
+- **ccTLD handling.** Country-code domains like `bbc.co.uk` count as a single root domain (`bbc.co.uk`), not two.
+- **Near-duplicate content is one source.** If two different domains serve >90% similar content (mirrors, syndication, scraped copies), they count as ONE source regardless of domain. This is an LLM judgment call based on content independence — not a mechanical similarity metric. An agent judging 85% textual similarity but substantively mirrored content should still count it as one source.
+- **Cold-start path.** A well-corroborated finding (3+ independent domains) can become a lesson within a single learning session — no multi-session requirement.
+
+##### Deprioritized Sources
+
+Sources that repeatedly provide contradicted information are tracked in the vault journal under `deprioritized_sources`. This prevents the learning cycle from wasting time on unreliable sources.
+
+**Constraints:**
+
+1. **canonical URL key** — URLs are normalized: lowercase, trailing slash stripped, query parameters removed. Only scheme + host + path are kept (`https://example.com/path`).
+2. **3+ contradictions trigger deprioritization** — contradiction count accumulates across sessions via the journal. A source is deprioritized only after 3 or more findings from it are contradicted by better-corroborated sources.
+3. **Capped at 50 entries** — when the list exceeds 50, prune expired entries first, then remove the oldest remaining entries.
+4. **90-day expiry** — deprioritized entries expire after 90 days. Sources can be re-evaluated after expiry (sites improve, content changes).
+5. **Oldest expire first** — when pruning, entries closest to expiry are removed first.
+
+##### Mirror Detection
+
+Near-duplicate content from different domains counts as ONE source for corroboration purposes. The agent uses LLM judgment to assess content independence — not a mechanical word-overlap metric. The >90% similarity threshold is a design guideline; the agent should count substantively mirrored content as one source even if measured similarity is slightly below 90%.
+
+Examples of mirrors: syndicated articles republished verbatim, scraped documentation mirrors, content farms re-hosting official docs. Examples of independent sources: a blog post that references official docs but adds original analysis, a Stack Overflow answer that confirms the same claim with different reasoning.
+
+#### Learning Configuration
+
+Learning requires no per-team config. Bootstrap creates a disabled `learning-cycle` trigger for every team. The parent enables it when the team is ready.
+
+**System defaults** (not configurable per team):
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `max_learnings_per_session` | 5 | Cap on new memory entries per learning cycle |
+| `min_confidence` | medium | Minimum confidence level to store a finding |
+| `max_duration_minutes` | 30 | Session duration budget; checked before each topic iteration and URL fetch |
+
+
+#### Learning Progression Journal
+
+Each learning session reads and writes a **learning journal** stored in the vault. This journal tracks what's been covered, when, and what to focus on next.
+
+Journal structure (stored as `vault_set("learning:journal", <JSON>)`):
+
+```json
+{
+  "last_run": "2026-04-07T02:00:00Z",
+  "sessions_completed": 5,
+  "topic_coverage": {
+    "Loggly monitoring best practices": {
+      "last_searched": "2026-04-07",
+      "last_finding_at": "2026-04-07",
+      "searches_completed": 3,
+      "findings_stored": 2,
+      "findings_discarded": 1,
+      "consecutive_no_findings": 0,
+      "next_focus": "alert configuration patterns",
+      "sources_visited": [
+        { "url": "https://docs.loggly.com/docs/pattern-detection", "last_fetched": "2026-04-07", "yielded_finding": true },
+        { "url": "https://community.loggly.com/t/best-practices-2026", "last_fetched": "2026-04-07", "yielded_finding": true },
+        { "url": "https://blog.example.com/loggly-tips", "last_fetched": "2026-03-31", "yielded_finding": false }
+      ]
+    }
+  },
+  "deprioritized_sources": [
+    { "url": "https://example.com/unreliable-page", "reason": "3 contradicted findings", "since": "2026-04-07", "expires": "2026-07-07" }
+  ]
+}
+```
+
+**Source cache with TTL** (not permanent bans): URLs in `sources_visited` expire after a configurable TTL (default: 30 days). After expiry, the URL can be re-visited — pages change, docs get updated. `yielded_finding: true` URLs are re-checked on freshness rotation. `yielded_finding: false` URLs are only re-visited after TTL expiry.
+
+**Journal size management**: When a topic's `sources_visited` exceeds 50 entries, prune expired entries first, then oldest `yielded_finding: false` entries.
+
+**Progression rules:**
+
+1. **Start of session**: Read journal via `vault_get("learning:journal")`. If no journal or journal corrupted (non-fatal — treat as first run).
+2. **Skip recently covered**: If a topic was searched within the current schedule period, skip it unless `next_focus` is set (deeper material to explore).
+3. **Skip cached URLs**: When processing search results, skip URLs in `sources_visited` that haven't expired (< TTL age).
+4. **Depth progression**: Each session picks up from `next_focus`. After 2 consecutive low-yield follow-ups on the same `next_focus`, clear it and return to breadth-first for that topic.
+5. **Freshness rotation**: Topics not searched in >2x schedule interval get priority for update checks. During freshness, re-fetch previously useful sources (`yielded_finding: true`) to check for updates.
+6. **Exhaustion marking**: When `consecutive_no_findings >= 3` (configurable), deprioritize the topic. Exhausted topics are only re-checked on freshness rotation. `consecutive_no_findings` resets to 0 when a finding is stored.
+7. **End of session**: Update journal via `vault_set("learning:journal", <updated JSON>)`.
+
+#### Learning Cycle (6 Phases)
+
+The system skill defines these phases:
+
+```
+1. JOURNAL READ
+   - vault_get("learning:journal") to load progression state
+   - If first run or corrupted: initialize empty journal
+   - Determine which topics to explore this session based on progression rules
+
+2. TOPIC ANALYSIS
+   - Scope defines DOMAIN: learning topics are derived from the team's scope_keywords
+   - Task-history gap analysis ranks PRIORITY within that domain: recent task failures, repeated
+     questions, and knowledge gaps surfaced during task execution inform which topics to explore first
+   - Read existing memories (memory_list type:lesson, memory_search) to understand current knowledge
+   - For each non-skipped topic: use journal.next_focus if set, otherwise derive search queries
+   - Prioritize: topics with next_focus > topics needing freshness update > gap-analysis hits > new topics
+
+3. WEB DISCOVERY
+   - Use web_fetch to retrieve known/direct URLs (official docs, API references)
+   - Use browser tools to search interactively (navigate to search engines, follow links)
+   - Skip URLs in source cache that haven't expired
+   - Collect candidate findings (raw facts, techniques, patterns)
+   - Run memory_search to skip findings that overlap with existing knowledge
+
+4. VALIDATION (per finding)
+   - Cross-reference finding against sources from different root domains
+   - Check deprioritized_sources list — skip sources that are currently deprioritized
+   - Confidence from corroboration count: 3+ different root domains → high, 2 → medium, 1 → low
+   - Mirror detection: near-duplicate content from different domains counts as ONE source
+   - Recency check: prefer recent information, flag outdated content
+   - Contradiction check: memory_search for existing knowledge that conflicts
+
+5. STORAGE
+   - Storage type from corroboration: 2+ independent root domains → lesson, single-source → reference
+   - Validated findings (>= min_confidence) stored via memory_save:
+     - Key format: "learn:{topic_slug}:{claim_hash}" for deterministic dedup + revalidation
+     - Dedup checks use claim_hash globally (not scoped to topic_slug) — the same claim discovered via different topics is stored once
+     - Content includes source URLs, corroboration count, domains list, confidence level, validation notes
+   - Findings below min_confidence → discarded with log entry
+   - Contradictions with existing memories → flagged for review, NOT auto-superseded
+   - Respect max_learnings_per_session cap
+
+6. JOURNAL UPDATE + SUMMARY
+   - Update journal: last_run, searches_completed, findings counts, next_focus, consecutive_no_findings, source cache
+   - Update deprioritized_sources if contradictions found (increment contradiction count; deprioritize at 3+)
+   - Prune expired entries from deprioritized_sources (90-day expiry, oldest first)
+   - vault_set("learning:journal", updated journal)
+   - Learning is NON-NOTIFYING by default (no source channel for schedule triggers)
+   - Results stored in memory + journal. If findings are significant, escalate to parent via escalate() tool
+```
+
+#### Bootstrap Integration
+
+During bootstrap, the **parent** creates a disabled learning trigger for **every** team (including the main team):
+
+```
+create_trigger(team, "learning-cycle", "schedule",
+  { cron: "0 2 * * *", jitter_minutes: hash(team_name) % 31 },
+  "Execute the learning-cycle skill for this team",
+  "learning-cycle")
+```
+
+The trigger is created in **disabled** state. Key details:
+
+- **Nightly cron** (`0 2 * * *`) — runs every night at 2am base time, not weekly.
+- **Per-team jitter** — 0–30 minute offset, deterministic from a hash of the team name. This prevents all teams from firing simultaneously and creating a burst of web requests.
+- **Re-bootstrap safe** — if the trigger already exists, bootstrap skips creation (no duplicates).
+- **Disabled by default** — the trigger exists but does not fire until the parent explicitly calls `enable_trigger(team, "learning-cycle")`.
+
+Trigger management is parent-only (per Triggers.md). The parent handles:
+- **Enable**: `enable_trigger(team, "learning-cycle")` when the team is ready to learn
+- **Disable**: `disable_trigger(team, "learning-cycle")` — current session completes, next firing skipped
+- **Manual test**: `test_trigger(team, "learning-cycle")` — teams cannot self-trigger
+
+#### Required Tools (Runtime Bundle Check)
+
+When the learning-cycle trigger fires, the skill checks that all 6 required tools are available in the team's `allowed_tools` before proceeding:
+
+1. `web_fetch` (primary web access)
+2. `vault_set` (learning journal writes)
+3. `vault_get` (learning journal reads)
+4. `memory_save` (store findings)
+5. `memory_search` (dedup check)
+6. `memory_list` (memory budget check)
+
+If any of the 6 tools are missing, the skill logs a warning naming the missing tool(s) and exits without error. The trigger remains enabled — tools may be added to the team later, and the next firing will re-check. This is a runtime gate, not a bootstrap-time gate: triggers are created regardless of tool availability.
+
+Browser tools are optional but recommended for interactive search (requires `browser:` config).
+
+#### Notification Policy
+
+Schedule triggers have no source channel (per Triggers.md). Learning is non-notifying by default:
+- Results stored in memory (searchable) and vault journal (progression tracking)
+- If findings are significant enough to report, the learning skill uses `escalate(message, reason)` to notify the parent team
+- The parent decides whether to surface the findings to operators
+- This avoids the "tasks without sourceChannelId are an error" path documented in Triggers.md
+
+#### Confidence Tagging Convention
+
+Stored learnings include a structured confidence tag in content:
+
+```
+[confidence: high | corroborated: 3 | domains: docs.loggly.com, community.loggly.com, stackoverflow.com | verified: 2026-04-06]
+Loggly's new Pattern Detection feature automatically groups similar log entries...
+Source: https://docs.loggly.com/..., https://community.loggly.com/..., https://stackoverflow.com/...
+```
+
+#### Safety Rails
+
+- **Cross-domain corroboration**: Single-source findings are reference-only. Lessons require 2+ independent root domains confirming the same claim.
+- **Mirror detection**: Near-duplicate content from different domains counts as one source, preventing inflated corroboration from syndicated or scraped copies.
+- **Deprioritized sources**: Sources with 3+ contradicted findings are deprioritized for 90 days, preventing repeated time spent on unreliable sources.
+- **Memory budget awareness**: `max_learnings_per_session` prevents flooding the ~50 injection budget
+- **No auto-supersede**: Contradictions flagged, not auto-resolved (human or team decision needed)
+- **Session duration budget**: `max_duration_minutes` (default 30) prevents runaway learning sessions. Checked before each topic iteration (Phase 2) and URL fetch (Phase 3). If exceeded, the in-progress operation completes, the journal is written, and the session exits gracefully
+- **Circuit breaker**: If learning trigger fails 3 consecutive times, auto-disabled (existing trigger mechanism)
+- **Topic containment**: Searches derived from the team's `scope_keywords`, not open-ended
+- **Duplicate prevention**: Deterministic key format `learn:{topic_slug}:{claim_hash}` + `memory_search` check
+- **Progression tracking**: Vault journal with TTL-based source cache prevents redundant work
+- **Exhaustion detection**: Topics with 3+ consecutive no-finding sessions deprioritized automatically
+- **Non-notifying default**: Results stored, not pushed — avoids notification spam from scheduled tasks
+
+**Consequences:**
+- Teams gain autonomous knowledge acquisition without new infrastructure (reuses triggers, memory, web tools, vault)
+- Cross-domain corroboration prevents single-source misinformation from becoming lessons — only well-corroborated findings earn lesson status
+- Deprioritized source tracking reduces wasted cycles on unreliable sources while allowing recovery after 90-day expiry
+- Mirror detection prevents inflated confidence from syndicated content, requiring genuinely independent sources
+- Learning progression state in vault (not memory) keeps operational data out of prompts
+- TTL-based source cache balances freshness vs. redundancy without permanent URL bans
+- Parent-only trigger management preserves existing authorization model
+- Non-notifying default aligns with schedule trigger semantics (no source channel)
+- Journal loss is non-fatal (treated as first run; existing memories prevent re-storing duplicates)
+- The three-store model (vault/memory/files) needs explicit documentation to prevent inconsistent team behavior

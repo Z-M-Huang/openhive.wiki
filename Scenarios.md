@@ -11,7 +11,7 @@ End-to-end operational walkthroughs. Each scenario shows the complete flow from 
 ### Happy Path
 
 1. User messages: "Create a QA team"
-2. Main agent decides to spawn a child team -- calls `spawn_team(name: "qa", description: "...", scope_accepts: ["testing", "qa"], init_context: "...")`
+2. Main agent decides to spawn a child team -- calls `spawn_team(name: "qa", description: "...", scope_accepts: ["testing and QA automation", "end-to-end test strategy"], init_context: "...")`
 3. `spawn_team` handler (see [[Organization-Tools#org-tools.ts]]):
    - a. Validates: name not already in org tree (spawn-team.ts:92 -- duplicate check **before** scaffolding)
    - b. Scaffolds directory: `.run/teams/qa/` with `config.yaml`, `org-rules/`, `team-rules/` (including `team-context.md`), `skills/`, `subagents/`
@@ -756,7 +756,6 @@ Sender in denylist or with trust_level="denied" sends a message.
 
 SQLite becomes inaccessible during operation.
 - --> Deny-policy channels: TrustGate fails closed (all messages denied)
-- --> CLI adapter: always trusted (hardcoded escape hatch)
 - --> Startup warning logged if no trust: section in channels.yaml
 
 ### Sequence Diagram
@@ -774,7 +773,7 @@ sequenceDiagram
     Adapter->>Router: Forward (channelType, senderId, message)
     Router->>TG: Evaluate trust (channelType, senderId)
 
-    Note over TG: 6-step evaluation order:<br/>1. Sender denylist check<br/>2. DB lookup (sender_trust)<br/>3. Sender allowlist check<br/>4. Channel-specific overrides<br/>5. Channel-level policy<br/>6. Default policy<br/>(CLI always trusted — precondition)
+    Note over TG: 6-step evaluation order:<br/>1. Sender denylist check<br/>2. DB lookup (sender_trust)<br/>3. Sender allowlist check<br/>4. Channel-specific overrides<br/>5. Channel-level policy<br/>6. Default policy
 
     alt Denylist match (trust_level="denied")
         TG-->>Router: DENY (silent)
@@ -814,9 +813,220 @@ sequenceDiagram
 ### Failure: Dashboard Unreachable
 
 Dashboard port not accessible (firewall, container not running).
-- --> Operator uses CLI adapter as fallback (always available within container)
+- --> Operator can use Discord or direct DB access as fallback
 
 Note: No authentication. Operator manages network access. For remote access, use Traefik, Cloudflare Tunnel, or similar reverse proxy with their own auth.
+
+---
+
+## 15. Credential Migration
+
+### Happy Path
+
+1. Operator runs bootstrap with `--dry-run` flag to preview what credential migration would change
+2. Dry-run output shows: which teams have `credentials:` in config.yaml, which vault entries would be created, which runtime artifacts contain legacy credential accessor references
+3. Operator reviews output and confirms migration is safe to proceed
+4. Bootstrap runs migration: for each team with `credentials:` in config.yaml, insert each key-value pair into `team_vault` with `is_secret=1`, `updated_by='migration'`. Config.yaml-wins rule: if a key exists in both config.yaml and vault, the config.yaml value overwrites the vault entry
+5. Runtime artifact scan: search `.run/teams/{name}/{skills,subagents,team-rules,org-rules}/*.md` for legacy credential accessor references, replace each occurrence with `vault_get`
+6. Remove `credentials:` section from each team's config.yaml
+7. Team sessions start with vault-based credential access — no behavioral change from the team's perspective
+
+### Failure: Migration Fails for One Team
+
+Migration encounters an error for a specific team (e.g., malformed credentials block, write failure).
+- --> Team is quarantined (skipped); migration continues for remaining teams
+- --> Other teams start normally with vault-based credentials
+- --> Error logged with team name and failure reason
+- --> Operator fixes the issue and re-runs migration for the quarantined team
+
+### Failure: Stale Vault After Partial Migration
+
+Operator re-runs migration after a partial failure or after updating config.yaml credentials.
+- --> Config.yaml-wins rule ensures re-running migration overwrites stale vault data with current config.yaml values
+- --> Vault entries created by a previous run are overwritten, not duplicated
+- --> Safe to re-run migration any number of times (idempotent)
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Op as Operator
+    participant Boot as Bootstrap
+    participant Cfg as Config Scanner
+    participant Vault as team_vault (SQLite)
+    participant FS as Filesystem (.run/teams/)
+    participant Team as Team Session
+
+    Op->>Boot: --dry-run
+    Boot->>Cfg: Scan all config.yaml files
+    Cfg-->>Boot: Teams with credentials: [ops, eng, qa]
+    Boot->>FS: Scan .run/teams/*/skills,subagents,team-rules,org-rules/*.md
+    FS-->>Boot: Files with legacy credential accessor refs: [3 files]
+    Boot-->>Op: Dry-run report (teams, vault entries, artifact refs)
+
+    Op->>Boot: Run migration
+    Boot->>Cfg: Scan config.yaml for each team
+
+    loop For each team with credentials:
+        alt Migration succeeds
+            Boot->>Vault: INSERT/UPDATE team_vault (is_secret=1, updated_by='migration')
+            Note over Vault: Config.yaml-wins: overwrites existing vault entries
+            Boot->>FS: Replace legacy credential accessor → vault_get in artifacts
+            Boot->>Cfg: Remove credentials: section from config.yaml
+        else Migration fails for team
+            Boot-->>Boot: Quarantine team, log error
+            Note over Boot: Continue with remaining teams
+        end
+    end
+
+    Boot-->>Op: Migration complete (N migrated, M quarantined)
+    Boot->>Team: Start team sessions
+    Team->>Vault: vault_get(key) for credential access
+    Vault-->>Team: Credential value
+```
+
+---
+
+## 16. Autonomous Learning Cycle
+
+### Happy Path (3-Session Progression)
+
+**Session 1 -- Initial Discovery via Scope Keywords**
+
+1. Schedule trigger fires `learning-cycle` skill for the operations team (see [[Triggers#Execution Flow]])
+2. **TOOL CHECK:** Skill verifies the 6-tool bundle is available (`web_fetch`, `vault_set`, `vault_get`, `memory_save`, `memory_search`, `memory_list`). All present -- proceed
+3. **JOURNAL READ:** `vault_get("learning:journal")` returns empty (first run) -- initialize empty journal
+4. **SCOPE-DERIVED TOPICS:** Read `scope_keywords` from SQLite (`scope_keywords` table via `list_teams` internal query). Team scope includes `["monitoring", "loggly", "incident-response"]`. Derive search topics from scope keywords: "Loggly monitoring best practices", "incident response automation patterns"
+5. **BASELINE CHECK:** `memory_list(type: "lesson")` and `memory_search` per topic -- no existing lessons found
+6. **WEB DISCOVERY:** For topic "Loggly monitoring best practices":
+   - `web_fetch("https://docs.loggly.com/docs/pattern-detection")` -- fetched
+   - Browser tools search for "Loggly monitoring best practices 2026" -- discovers results from `community.loggly.com`, `blog.example.com/loggly-tips`, and `dev.to/loggly-patterns`
+   - `memory_search("Loggly pattern detection")` -- no existing overlap
+7. **CROSS-DOMAIN CORROBORATION:**
+   - Finding "Loggly Pattern Detection groups similar log entries": corroborated by 3 independent root domains (`docs.loggly.com`, `community.loggly.com`, `dev.to`) -- confidence: **high**
+   - Finding "Custom parsing rules improve detection by 40%": single source (`blog.example.com`) only -- confidence: **low**
+8. **STORAGE:**
+   - High-confidence finding (3 corroborating domains): `memory_save(key: "learn:loggly-monitoring:a1b2c3", content: "[confidence: high | corroborated: 3 | domains: docs.loggly.com, community.loggly.com, dev.to | verified: 2026-04-07] Loggly Pattern Detection groups similar log entries...", type: "lesson")`
+   - Low-confidence finding (1 source): `memory_save(key: "learn:loggly-monitoring:d4e5f6", content: "[confidence: low | corroborated: 1 | domains: blog.example.com | verified: 2026-04-07] Custom parsing rules improve detection by 40%...", type: "reference")` -- reference type, not auto-injected into prompts
+9. **JOURNAL UPDATE:** `vault_set("learning:journal", ...)` -- creates journal with `sessions_completed: 1`, topic_coverage for "Loggly monitoring best practices" (`searches_completed: 1`, `findings_stored: 2`, `sources_visited` with 4 URLs and their root domains)
+
+**Session 2 -- Topic Discovery + Source Contradiction**
+
+1. Schedule trigger fires again (next night). Trigger is enabled (operator can disable via `disable_trigger` if needed)
+2. **JOURNAL READ:** `vault_get("learning:journal")` returns existing journal from Session 1
+3. **SCOPE-DERIVED TOPICS:** Re-read `scope_keywords` from SQLite. Scope still includes `["monitoring", "loggly", "incident-response"]`. Journal shows "Loggly monitoring best practices" partially explored -- discover new sub-topic "Loggly alert endpoint configuration" within scope domain
+4. **WEB DISCOVERY:** Searches for "Loggly alert endpoint configuration":
+   - `web_fetch("https://docs.loggly.com/docs/alert-endpoints")` -- new URL, fetched
+   - Browser search discovers `dev.to/loggly-alert-patterns` -- new URL, fetched
+   - Browser search discovers `blog.example.com/loggly-tips` -- URL in `sources_visited`, TTL not expired (< 30 days) -- **skipped**
+   - `web_fetch("https://stackoverflow.com/questions/loggly-alerts")` -- new URL, fetched
+5. **CROSS-DOMAIN CORROBORATION:** Finding "Alert endpoints support webhook + email": corroborated by `docs.loggly.com` and `stackoverflow.com` -- confidence: **medium** (2 domains)
+6. **SOURCE CONTRADICTION:** `blog.example.com` (from Session 1 cache) claimed "Custom parsing rules improve detection by 40%". Two independent sources (`docs.loggly.com/benchmarks`, `community.loggly.com/thread/perf-tests`) contradict this claim with measured data showing 15%. This is the 3rd contradiction from `blog.example.com` across sessions
+   - Contradiction count >= 3 -- `blog.example.com` added to **deprioritized sources** list (canonical URL: `blog.example.com`, 90-day expiry: `2026-07-06`)
+   - Mirror detection: `blog-example.mirror.io` identified as mirror of `blog.example.com` via content fingerprint -- also deprioritized
+7. **STORAGE:** Medium-confidence finding stored as lesson. Previous low-confidence reference from `blog.example.com` unchanged (already stored as reference)
+8. **JOURNAL UPDATE:** `vault_set("learning:journal", ...)` -- `searches_completed` incremented, new sources added, deprioritized sources list updated with `blog.example.com` entry
+
+**Session 3 -- Duration Timeout + Graceful Exit**
+
+1. Schedule trigger fires (next night). `max_duration_minutes: 30` budget starts
+2. **JOURNAL READ:** `vault_get("learning:journal")` returns journal from Session 2 with deprioritized sources list
+3. **SCOPE-DERIVED TOPICS:** Re-read `scope_keywords`. Two topics to explore this session: "incident response automation patterns" (new) and "Loggly log parsing custom rules" (continuation)
+4. **TOPIC 1 -- "incident response automation patterns":**
+   - `web_fetch("https://www.pagerduty.com/resources/learn/incident-response/")` -- fetched
+   - Browser search returns results from `atlassian.com/incident-management` and `blog.example.com/incident-tips` -- `blog.example.com` is in deprioritized sources list, **skipped**
+   - Finding corroborated by 2 domains (`pagerduty.com`, `atlassian.com`) -- confidence: **medium**
+   - Stored as lesson
+5. **TOPIC 2 -- "Loggly log parsing custom rules" (partial):**
+   - `web_fetch("https://docs.loggly.com/docs/custom-parsing")` -- fetched
+   - **DURATION CHECK:** `max_duration_minutes` (30 min) checkpoint exceeded
+   - In-progress fetch completes (no mid-request abort), result processed and stored
+   - Remaining searches for this topic abandoned -- journal records partial progress
+6. **GRACEFUL EXIT:** Session ends cleanly. No data loss -- all completed fetches are stored, journal reflects actual progress
+7. **JOURNAL UPDATE:** `vault_set("learning:journal", ...)` -- `sessions_completed: 3`, partial progress for "Loggly log parsing custom rules" recorded, deprioritized source `blog.example.com` was skipped (confirmed in journal)
+
+### Corroboration Confidence
+
+| Corroborating domains | Confidence | Stored as | Auto-injected? |
+|---|---|---|---|
+| 3+ independent root domains | `high` | `lesson` | Yes |
+| 2 independent root domains | `medium` | `lesson` | Yes |
+| 1 source only | `low` | `reference` | No -- search-only, never auto-injected |
+
+Confidence is determined solely by cross-domain corroboration count. A finding from any domain can become a `lesson` if independently corroborated by 2+ other root domains. Single-source findings are always stored as `reference` regardless of domain. Sources with repeated contradictions (>= 3) are deprioritized with a 90-day expiry.
+
+### Failure: Web Tools Unavailable
+
+`web_fetch` and browser tools fail (network outage, service down).
+- --> Learning trigger fails -- task marked failed
+- --> Circuit breaker increments failure counter (see [[Triggers#Circuit Breaker]])
+- --> After 3 consecutive failures: trigger auto-disabled
+- --> Operator re-enables via `enable_trigger` once web tools are restored
+- --> No partial state corruption -- journal not updated on failed runs
+
+### Failure: Journal Corrupted
+
+`vault_get("learning:journal")` returns unparseable data (corrupted JSON, schema mismatch).
+- --> Non-fatal: treated as first run -- initialize empty journal
+- --> Existing memories in SQLite prevent duplicate storage (deterministic key format `learn:{topic_slug}:{claim_hash}` + `memory_search` dedup check)
+- --> Topic coverage and progression history lost, but no incorrect data injected
+- --> Next successful session creates a fresh journal
+
+### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant Cron as Schedule Trigger
+    participant Skill as learning-cycle skill
+    participant DB as SQLite (scope_keywords)
+    participant Vault as vault_get / vault_set
+    participant Web as web_fetch / browser
+    participant Mem as memory_save / memory_search
+
+    Note over Cron,Mem: Session 1: Scope-Derived Discovery
+    Cron->>Skill: Trigger fires
+    Skill->>Skill: Verify 6-tool bundle available
+    Skill->>Vault: vault_get("learning:journal")
+    Vault-->>Skill: empty (first run)
+    Skill->>DB: Read scope_keywords
+    DB-->>Skill: ["monitoring", "loggly", "incident-response"]
+    Skill->>Mem: memory_list(type:lesson) + memory_search per topic
+    Mem-->>Skill: No existing knowledge
+    Skill->>Web: web_fetch + browser search across multiple domains
+    Web-->>Skill: Candidate findings from 4 sources
+    Skill->>Skill: Cross-domain corroboration: 3 domains → high, 1 domain → low
+    Skill->>Mem: memory_save(type:lesson) for high-confidence (3+ domains)
+    Skill->>Mem: memory_save(type:reference) for low-confidence (1 domain)
+    Skill->>Vault: vault_set("learning:journal", {sessions:1, sources_visited:...})
+
+    Note over Cron,Mem: Session 2: Contradiction → Deprioritized Source
+    Cron->>Skill: Trigger fires
+    Skill->>Vault: vault_get("learning:journal")
+    Vault-->>Skill: Journal from Session 1
+    Skill->>DB: Read scope_keywords
+    Skill->>Web: Search new sub-topic, skip cached URLs
+    Web-->>Skill: Findings from 3 new sources
+    Skill->>Skill: Corroborate: 2 domains → medium
+    Skill->>Skill: Detect contradiction: blog.example.com claims contradicted 3x
+    Skill->>Skill: Mirror detection: blog-example.mirror.io → same content
+    Skill->>Mem: memory_save(type:lesson) for medium-confidence
+    Skill->>Vault: vault_set("learning:journal", {deprioritized: blog.example.com, expiry: 90d})
+
+    Note over Cron,Mem: Session 3: Duration Timeout + Graceful Exit
+    Cron->>Skill: Trigger fires (max_duration: 30 min)
+    Skill->>Vault: vault_get("learning:journal")
+    Vault-->>Skill: Journal with deprioritized sources
+    Skill->>DB: Read scope_keywords
+    Skill->>Web: Fetch topic 1 (blog.example.com skipped — deprioritized)
+    Web-->>Skill: Findings from 2 non-deprioritized sources
+    Skill->>Mem: memory_save(type:lesson) for corroborated finding
+    Skill->>Web: Fetch topic 2 (partial)
+    Skill->>Skill: Duration checkpoint exceeded (30 min)
+    Web-->>Skill: In-progress fetch completes (no mid-request abort)
+    Skill->>Mem: memory_save for completed fetch
+    Skill->>Vault: vault_set("learning:journal", {sessions:3, partial_progress:...})
+    Note over Skill: Graceful exit — remaining searches abandoned
+```
 
 ---
 
@@ -831,6 +1041,7 @@ Note: No authentication. Operator manages network access. For remote access, use
 - [[Skill-Repository]] -- Online skill discovery via Vercel skills ecosystem
 - [[Conversation-Threading]] -- Topic-based parallel conversations
 - [[Architecture-Decisions#ADR-30]] -- Sender trust gate architecture decision
+- [[Architecture-Decisions#ADR-33]] -- Autonomous learning system architecture decision
 - [[Request-Processing]] -- Request processing pipeline
 - [[Channel-Adapters]] -- Channel adapter configuration and trust policies
 - [[Admin-Dashboard]] -- Dashboard panels, API, and deployment

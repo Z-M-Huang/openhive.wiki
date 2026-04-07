@@ -21,7 +21,7 @@ Operator dashboard for observing OpenHive system state. The agent acts; the dash
 
 ## Overview
 
-The admin dashboard is a read-only operator tool served from the same Docker container as the main process. It provides consolidated views of system health, org structure, task queues, logs, memories, triggers, and conversation history -- everything an operator needs to diagnose issues without running SQLite queries or CLI commands.
+The admin dashboard is a read-only operator tool served from the same Docker container as the main process. It provides consolidated views of system health, org structure, task queues, logs, memories, triggers, and conversation history -- everything an operator needs to diagnose issues without running SQLite queries.
 
 The only write operation is trigger enable/disable toggling. All other mutations go through the agent via normal channels.
 
@@ -63,16 +63,22 @@ All endpoints are mounted under `/api/v1`. Responses are JSON. The API is read-o
 | `/api/v1/triggers/:id/disable` | POST | Disable a trigger (active -> disabled) |
 | `/api/v1/topics` | GET | Conversation topics (`state` filter) |
 | `/api/v1/interactions` | GET | Message history (`channel`, `team`, `limit` query params) |
+| `/api/v1/vault` | GET | Vault entries for a team (`team` required; returns keys + metadata, values NEVER shown for `is_secret=1`) |
+| `/api/v1/vault/:team/:key` | GET | Single vault entry detail (value shown for `is_secret=0` only; `is_secret=1` returns key + metadata, no value) |
+| `/api/v1/learning` | GET | Learning status summary (`team` filter; journal summary, last run, topic coverage) |
+| `/api/v1/learning/:team/journal` | GET | Full learning journal for a team (topic_coverage, sessions_completed, sources_visited, deprioritized_sources) |
 
 **Query patterns:** Pagination uses `limit` + `offset`. Filtering uses query parameters. All endpoints return `{ data, total?, error? }` envelopes.
 
 **Future:** `/api/v1/trust/audit` (GET) -- trust audit log with `since`, `decision`, `limit` filters. Deferred until the trust model ships.
 
+**Vault API security note:** The `/api/v1/vault` and `/api/v1/vault/:team/:key` endpoints NEVER return the `value` field for entries where `is_secret=1`. Not even masked. The response includes `key`, `is_secret`, `updated_by`, `created_at`, and `updated_at` -- but the value is omitted entirely. This matches the `vault_list` tool behavior (see [[Organization-Tools]]).
+
 ---
 
 ## Dashboard Views
 
-Seven views ship in v1. Each corresponds to a primary data domain and one or more API endpoints.
+Nine views ship in v1. Each corresponds to a primary data domain and one or more API endpoints.
 
 ### 1. System Health Overview
 
@@ -131,9 +137,34 @@ Message flow and topic lifecycle.
 
 - Inbound and outbound messages with timestamps
 - Topic states (open, resolved, stale) with filter
-- Channel activity breakdown (WebSocket, Discord, CLI)
+- Channel activity breakdown (WebSocket, Discord)
 
 **Future:** Trust Audit Viewer for the `trust_audit_log` table. Deferred until the trust model ships.
+
+### 8. Vault Browser
+
+Browse team vault entries with enforced secret protection.
+
+- Filter by team name
+- Displays all vault keys with metadata: `key`, `is_secret`, `updated_by`, `created_at`, `updated_at`
+- Values shown for `is_secret=0` entries (team state data)
+- Values NEVER shown for `is_secret=1` entries -- not even masked. The value column is omitted entirely for secret rows. This is a hard security boundary: the dashboard never requests, receives, or displays secret values
+- Badge distinguishes secret entries (locked icon) from state entries
+- Click-through to single entry detail via `/api/v1/vault/:team/:key`
+
+### 9. Learning Status
+
+Monitor autonomous learning cycle progression.
+
+- Filter by team name
+- Trigger state per team: displays whether the learning trigger is **active** or **disabled** (matches trigger manager state)
+- Summary panel: `sessions_completed`, `last_run` timestamp, total findings stored across all topics
+- Topic coverage table: one row per learning topic showing `last_searched`, `searches_completed`, `findings_stored`, `findings_discarded`, `consecutive_no_findings`, `next_focus` (if set)
+- Corroboration confidence per finding: displays corroboration count and confidence level (single/partial/corroborated)
+- Exhausted topics visually flagged (dimmed row, "exhausted" badge when `consecutive_no_findings >= 3`)
+- Deprioritized sources: count displayed in summary panel; expandable list showing URL, reason, and `since` timestamp
+- Sources visited expandable per topic: URL, `last_fetched`, `yielded_finding` status
+- Click-through to full journal via `/api/v1/learning/:team/journal`
 
 ---
 
@@ -153,6 +184,8 @@ public/
       memories.js              # Memory Browser with supersede chains
       triggers.js              # Trigger Manager (enable/disable)
       conversations.js         # Conversation History
+      vault-browser.js         # Vault Browser (secret values never shown)
+      learning.js              # Learning Status (journal + topic coverage)
     components/
       table.js                 # Reusable sortable/filterable table
       tree.js                  # Tree renderer for org hierarchy
@@ -204,4 +237,6 @@ These are intentional scope boundaries, not missing features. Each was evaluated
 - [[Logging]] -- `log_entries` schema for the Log Viewer
 - [[Triggers]] -- trigger state machine, circuit breaker, management tools
 - [[Conversation-Threading]] -- topic lifecycle for the Conversation History view
+- [[Architecture-Decisions#ADR-32]] -- team vault (vault browser data source)
+- [[Architecture-Decisions#ADR-33]] -- autonomous learning system (learning status data source)
 - [[Scenarios#14]] -- Admin Dashboard Access walkthrough

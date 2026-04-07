@@ -103,7 +103,7 @@ Each active topic gets its own `handleMessage()` / `streamText()` session runnin
 
 ## Channel Protocol
 
-Topics are internal to OpenHive. All channel adapters send flat messages — no adapter uses external threading features (Discord threads, CLI prefixes, etc.). The server handles all topic routing internally; clients send plain messages and receive plain responses.
+Topics are internal to OpenHive. All channel adapters send flat messages — no adapter uses external threading features (e.g. Discord threads). The server handles all topic routing internally; clients send plain messages and receive plain responses.
 
 ### WebSocket
 
@@ -121,9 +121,6 @@ A `topic_list` message type lets clients query active topics:
 
 The Discord adapter sends flat channel messages. Topics are tracked internally — no Discord threads are created. Responses appear as regular messages in the watched channel.
 
-### CLI
-
-The CLI adapter sends flat output. Topics are tracked internally with no output prefixes.
 
 ---
 

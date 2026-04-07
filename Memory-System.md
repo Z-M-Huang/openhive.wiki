@@ -10,6 +10,7 @@ Each team has persistent memory stored in SQLite. Memory entries are typed, vers
 
 - [Architecture Overview](#architecture-overview)
 - [Memory Types](#memory-types)
+- [Memory vs Vault](#memory-vs-vault)
 - [Supersede Mechanism](#supersede-mechanism)
 - [Schema](#schema)
 - [Injection](#injection)
@@ -111,6 +112,58 @@ graph TB
 ```
 
 Agent explicitly reclassifies entries when appropriate (e.g., `decision` -> `historical` when a decision is superseded). The system never auto-changes types.
+
+---
+
+## Memory vs Vault
+
+Teams have access to both the **memory system** (this page) and the **team vault** (key-value store in `team_vault` table). They serve different purposes and are not interchangeable.
+
+### When to Use Memory
+
+Use memory for knowledge that should appear in the agent's reasoning context or be semantically searchable:
+
+- **Auto-injected types** (`identity`, `lesson`, `decision`, `context`) are included in the system prompt each session. Store learned capabilities, operational insights, active decisions, and current state here.
+- **Search-only types** (`reference`, `historical`) are retrievable on demand via `memory_search`. Store pointers, how-tos, and completed-work records here.
+
+Memory content is visible to the agent, participates in hybrid search (FTS5 + vector), and influences reasoning through prompt injection.
+
+### When to Use Vault
+
+Use vault for machine-consumed operational state and secrets that should never appear in prompts:
+
+- **Configuration state** -- runtime settings, feature flags, progress counters, cached intermediate data.
+- **Secrets** -- API keys, tokens, credentials. Vault entries with `is_secret = 1` are registered with the credential scrubber and redacted from logs and tool outputs.
+
+Vault data is never injected into the system prompt and is not semantically searchable. It is read programmatically by key, not discovered through natural language queries.
+
+### Learning-Originated Entries
+
+When the autonomous learning system stores research findings as memories, it uses a deterministic key format for deduplication:
+
+```
+learn:{topic_slug}:{claim_hash}
+```
+
+- `topic_slug` -- kebab-case topic identifier (e.g., `learn:react-server-components:a3f8b2c1`)
+- `claim_hash` -- short hash of the normalized claim, ensuring the same finding is not stored twice
+
+Learning-originated memory content includes a structured confidence tag:
+
+```
+[confidence: high | corroborated: 3 | domains: docs.loggly.com, community.loggly.com, stackoverflow.com | verified: 2026-04-06]
+```
+
+| Tag Field | Values | Meaning |
+|-----------|--------|---------|
+| `confidence` | `high`, `medium`, `low` | Overall confidence in the claim |
+| `corroborated` | integer | Number of independent root domains that corroborate the claim |
+| `domains` | comma-separated list | Root domains that provided corroborating evidence |
+| `verified` | ISO date | Date the claim was last verified |
+
+These entries are typically stored as `lesson` or `reference` type and follow normal supersede rules -- a re-verified claim with updated confidence supersedes the prior entry.
+
+> For the full decision framework on when to use memory, vault, or the filesystem, see [[Team-Configuration#Data Store Decision Tree]].
 
 ---
 

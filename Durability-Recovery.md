@@ -15,6 +15,7 @@
 | Topics | SQLite `topics` | Topic names, state (active/idle/done), channel mapping. Used to rehydrate topic sessions after restart. See [[Conversation-Threading]]. |
 | Sender trust decisions | SQLite `sender_trust` | Persistent sender trust decisions. Global — NOT team-scoped. Survives `shutdown_team`. |
 | Trust audit log | SQLite `trust_audit_log` | Append-only security audit of all trust decisions. No auto-retention. Global. |
+| Team vault | SQLite `team_vault` | Secrets (is_secret=1) + operational state (is_secret=0) |
 
 ## What Is Removed on `shutdown_team`
 
@@ -25,6 +26,7 @@ When a team is shut down, **all** its team-scoped data is permanently deleted:
 - `task_queue` rows (pending, running, and completed)
 - `escalation_correlations` rows (both source and target directions)
 - `channel_interactions` rows
+- Delete `team_vault` entries (`WHERE team_name = ?`)
 - `.run/teams/{name}/` directory (config, rules, skills, subagents)
 
 System-global tables (`trigger_dedup`, `log_entries`, `sender_trust`, `trust_audit_log`) are **not** affected by team shutdown. `sender_trust` and `trust_audit_log` are system-scoped, not team-scoped — trust decisions and their audit trail persist across all team lifecycles.

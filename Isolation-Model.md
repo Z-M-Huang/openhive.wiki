@@ -9,13 +9,13 @@ This is an explicit design choice: the trust boundary is the container. Within i
 | Concern | Mechanism | Enforcement Point |
 |---|---|---|
 | File system boundaries | `cwd` per session | Built-in tools resolve relative paths against team cwd via `resolve(cwd, file_path)`, then validate with `assertInsideBoundary()` |
-| Secret scoping | Secret refs resolved per team | Provider registry resolves API keys at session start; values wrapped in SecretString[] |
+| Secret scoping | Secret refs resolved per team | Vault `is_secret=1` entries read at spawn; values registered with `SecretString[]` for session-wide scrubbing |
 | Tool access | Deny-by-default via `activeTools` | Only tools matching config.yaml `allowed_tools` are included in `activeTools` array; unlisted tools invisible |
 | MCP server access | Scoped MCP servers per team | Only servers listed in team's config.yaml are connected via `@ai-sdk/mcp` |
 | Communication boundaries | Org tree validation | Organization tools enforce parent/child only for all messaging tools |
 | Behavioral constraints | Rules (system prompt per team) | Rule cascade loaded at session start |
 | Shared data | Explicit `.run/shared/` directory | Teams must explicitly place files there; not in any team's cwd |
-| Credential protection | SecretString class + audit wrappers + scrubber | Defense in depth: class wrapping + `withAudit()` tool wrappers + transport-layer scrubbing |
+| Credential protection | SecretString class + audit wrappers + scrubber | Defense in depth: class wrapping + `withAudit()` tool wrappers + transport-layer scrubbing; `vault_set`/`vault_delete` reject `is_secret = 1` rows; `vault_list` omits secret values |
 | SSRF protection | URL validator on browser tools | Private/reserved IPs blocked regardless of domain allowlist configuration |
 | Inbound sender trust | TrustGate (channels.yaml policy + SQLite `sender_trust`) | Between ChannelRouter and TopicClassifier; code-enforced, not LLM-dependent |
 

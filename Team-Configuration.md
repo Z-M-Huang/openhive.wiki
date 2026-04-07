@@ -9,6 +9,7 @@ parent: main
 description: "Monitors logs and system health"
 
 # Scope keywords are stored in the SQLite scope_keywords table.
+# They serve as routing hints for list_teams AND learning domain signal for autonomous learning.
 # spawn_team writes initial scope_accepts; update_team can add/remove keywords later.
 
 allowed_tools:                     # deny-by-default allowlist
@@ -30,7 +31,7 @@ maxTurns: 50                       # optional, defaults to 50
 
 - `allowed_tools` defines what the team can use. Enforcement is via the AI SDK's `activeTools` array — only tools matching this list are included. Unlisted tools are invisible to the model. Glob patterns (e.g., `mcp__loggly-mcp__*`) are supported.
 - `provider_profile` selects from centrally approved profiles. Teams cannot specify raw API URLs or keys.
-- Scope keywords are stored in the SQLite `scope_keywords` table and serve as routing hints for `list_teams`. Parent agents call `list_teams` to see each child's keywords, description, and status, then make routing decisions based on the full context.
+- Scope keywords are stored in the SQLite `scope_keywords` table and serve dual purpose: **routing hints** for `list_teams` AND **learning domain signal** for autonomous learning. Parent agents call `list_teams` to see each child's keywords, description, and status, then make routing decisions based on the full context. The learning system derives its search topics from these same keywords.
 
 ---
 
@@ -130,13 +131,13 @@ Subagent definitions are converted into AI SDK `tool()` definitions by `subagent
 When a team is spawned via `spawn_team`, it goes through an automatic bootstrap process:
 
 1. **Scaffolding** — directories are created, config.yaml is written
-2. **Credentials** — if provided, stored in `config.yaml` under the `credentials` section
+2. **Credentials** — if provided, stored in `team_vault` with `is_secret = 1`
 3. **Team context** — if provided, written to `team-rules/team-context.md` (permanent team context: who you are, what you do, what you monitor)
 4. **Bootstrap task** — auto-queued at critical priority
 5. **Self-bootstrap** — the team reads its team context (already in prompt via rule cascade) and credentials, then creates its own skills and subagent definitions
 
 The bootstrap task includes instructions for the team to:
-- Use `get_credential` tool for secrets (team context is already injected via rule cascade)
+- Use `vault_get` tool for secrets (team context is already injected via rule cascade)
 - Create skill files in `skills/` for its core tasks
 - Save initial memory entries via `memory_save` (e.g., identity discoveries, initial decisions)
 - Bootstrap completion is recorded by setting `org_tree.bootstrapped = 1` in SQLite
@@ -145,27 +146,12 @@ If bootstrap fails, crash recovery resets it to pending for retry. The `bootstra
 
 ### Credentials
 
-Credentials are stored in `config.yaml` under the `credentials` section. They are **not** injected into the agent's prompt — instead, teams access credentials at runtime via the `get_credential` tool. This ensures secrets never appear in system prompts or logs. Teams cannot modify their own credentials — `config.yaml` is write-protected by the governance guard (`assertGovernanceAllowed()` blocks writes to `own-config`).
-
-```yaml
-# .run/teams/operations/config.yaml
-name: operations
-description: Monitors Loggly
-credentials:
-  loggly_subdomain: Z-M-Huang
-  loggly_token: <token>
-# Scope keywords (loggly, logs) are in SQLite — routing hints for list_teams
-mcp_servers:
-  - org
-allowed_tools: ['*']
-provider_profile: default
-maxTurns: 100
-```
+Credentials are stored in the `team_vault` SQLite table with `is_secret = 1`. They are **not** injected into the agent's prompt — instead, teams access credentials at runtime via the `vault_get` tool. This ensures secrets never appear in system prompts or logs. Teams cannot modify their own credentials — rows with `is_secret = 1` are system-managed (teams have read-only access via `vault_get`).
 
 Credential values are automatically:
-- Retrieved on demand via `get_credential(key)` — never injected into the system prompt
+- Retrieved on demand via `vault_get(key)` — never injected into the system prompt
 - Redacted from logs and agent output by the credential scrubber
-- Protected from agent modification (config.yaml is write-protected by governance hook)
+- Protected from agent modification (`is_secret = 1` rows are system-managed; teams cannot write or delete them)
 
 ---
 
@@ -223,3 +209,57 @@ The relay is initialized at startup as a background task (non-blocking). It spaw
 Each team has persistent memory stored in the SQLite `memories` table. Memory entries of type `identity`, `lesson`, `decision`, and `context` are auto-injected into the system prompt (budget-capped at ~50 entries). Other types (`reference`, `historical`) are accessible on demand via the `memory_search` tool. Memory is per-team isolated via a data access layer and survives session restarts.
 
 For the full memory architecture — search pipeline, embedding configuration, schema, security boundaries, and degradation behavior — see [[Memory-System]].
+
+---
+
+## Data Store Decision Tree
+
+Teams have three durable stores: **vault**, **memory**, and **files**. Use the following flowchart to decide which store is appropriate for a given piece of data:
+
+```
+Is this data a secret (API key, token, password)?
+  → YES: Vault (is_secret=1). Set by spawn_team or admin. Read via vault_get.
+  → NO: Continue...
+
+Should this appear in the agent's reasoning context (system prompt or search)?
+  → YES: Memory. Use lesson/decision/context (auto-injected) or reference/historical (search-only).
+  → NO: Continue...
+
+Is this machine-consumed operational state (config, progress tracking, cached data)?
+  → YES: Vault (is_secret=0). Read/write via vault_set/vault_get.
+  → NO: Continue...
+
+Is this a file artifact (generated code, reports, exports)?
+  → YES: Files in team workspace (.run/teams/{name}/).
+  → NO: Re-evaluate — it probably fits one of the above.
+```
+
+| Use Case | Store | Why |
+|----------|-------|-----|
+| API keys, tokens | Vault (`is_secret=1`) | Never in prompts, scrubbed, team read-only |
+| Service config, endpoints | Vault (`is_secret=0`) | Operational data, not knowledge |
+| Learning progression journal | Vault (`is_secret=0`) | Machine-consumed tracking state |
+| Learned best practices | Memory (`lesson`) | Auto-injected into prompts |
+| Team decisions with rationale | Memory (`decision`) | Auto-injected into prompts |
+| External doc URLs | Memory (`reference`) | Searchable knowledge |
+| Generated reports, exports | Files | Artifacts, not key-value state |
+
+---
+
+## Autonomous Learning
+
+Learning is controlled entirely through triggers — there is no `autonomous_learning` config section in config.yaml.
+
+**Bootstrap creates a disabled learning trigger for every team**, including the main team. The trigger is a schedule trigger named `learning-cycle` with a nightly cron (`0 2 * * *`) and per-team jitter (0–30 minute offset, deterministic from a hash of the team name, preventing burst when many teams exist). Re-bootstrap does not duplicate the trigger if it already exists.
+
+**Parents enable or disable learning** by calling `enable_trigger(team, "learning-cycle")` or `disable_trigger(team, "learning-cycle")`. There is no `learning_enabled` column on the org tree — the trigger's active/disabled state is the single source of truth. Disabling while a learning session is in progress allows the current session to complete; the next scheduled firing does not occur.
+
+**No per-team config fields are needed.** System defaults apply to all teams:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `max_learnings_per_session` | 5 | Cap on new memory entries per cycle |
+| `min_confidence` | medium | Minimum confidence to store a finding |
+| `max_duration_minutes` | 30 | Session duration budget; checked before each topic iteration and URL fetch |
+
+Learning topics are derived from the team's `scope_keywords` — changes to scope keywords automatically affect the next learning cycle without any config update.

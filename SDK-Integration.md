@@ -10,7 +10,7 @@ const result = await streamText({
   system: buildRuleCascade(teamName, ancestors, runDir, dataDir, systemRulesDir)
            + "\n" + loadSkillsContent(runDir, teamName),  // skills/*.md appended
   messages: [{ role: 'user', content: task }],
-  tools: { ...builtinTools, ...orgTools, ...triggerTools, ...browserTools, ...webFetchTool, ...skillRepoTools, ...subagentTools, ...externalMcpTools },
+  tools: { ...builtinTools, ...orgTools, ...triggerTools, ...browserTools, ...webFetchTool, ...skillRepoTools, ...vaultTools, ...subagentTools, ...externalMcpTools },
   activeTools: resolveActiveTools(allToolNames, teamConfig.allowed_tools),
   maxSteps: teamConfig.maxTurns || 50,
   onStepFinish({ stepType, text, toolCalls }) {
@@ -27,10 +27,11 @@ const result = await streamText({
 | `activeTools` | Deny-by-default enforcement. Only tools matching `config.yaml` `allowed_tools` are active. Replaces the old `canUseTool` callback. |
 | Built-in tools | Read, Write, Edit, Glob, Grep, Bash — defined via `tool()` with inline guards (workspace boundary, governance, credential write protection, audit logging) |
 | Skill repo tools | `search_skill_repository` — searches Vercel skills ecosystem (skills.sh) for reusable skills. See [[Skill-Repository]]. |
-| Org tools | `buildOrgTools(ctx)` — 13 organization tools (spawn_team, delegate_task, etc.) defined inline via `tool()`. See [[Organization-Tools#Tool Categories]]. |
+| Org tools | `buildOrgTools(ctx)` — 12 organization tools (spawn_team, delegate_task, etc.) defined inline via `tool()`. See [[Organization-Tools#Tool Categories]]. |
 | Trigger tools | `buildTriggerTools(ctx)` — 6 trigger management tools defined inline. See [[Triggers#Trigger Management Tools]]. |
 | Browser tools | `buildBrowserTools(ctx)` — 8 browser automation tools calling BrowserRelay directly. Conditionally included when `@playwright/mcp` is available. |
 | Web fetch tool | `buildWebFetchTool(ctx)` — lightweight HTTP GET/POST without Playwright. Reuses SSRF guards. See [[Browser-Proxy#Web Fetch Tool]]. |
+| Vault tools | `buildVaultTools(ctx)` — 4 vault tools (`vault_set`, `vault_get`, `vault_list`, `vault_delete`). Teams read secrets via `vault_get`; `is_secret=1` entries are system-managed (teams cannot write or delete). See [[Organization-Tools#vault-tools.ts]]. |
 | Subagent tools | Created via AI SDK `tool()` wrapping `generateText()`. Each subagent runs with isolated context. |
 | `maxSteps` | Replaces `maxTurns`. Controls the maximum number of tool-use steps before the session completes. |
 
@@ -71,10 +72,10 @@ All team working directories are rooted under `{runDir}/teams/{teamName}/`.
 ```typescript
 handleMessage(msg: ChannelMessage, deps: MessageHandlerDeps, opts?: HandleMessageOpts): Promise<MessageResult>
 // Assembles session config inline: resolves provider, builds rule cascade + skills + memory,
-// assembles tools (built-in + org + trigger + browser + web-fetch + credential + subagent + external MCP), runs streamText(), returns result.
+// assembles tools (built-in + org + trigger + browser + web-fetch + vault + subagent + external MCP), runs streamText(), returns result.
 ```
 
-Session configuration is assembled directly within `message-handler.ts` — there is no separate config builder. The prompt is assembled by `prompt-builder.ts` from core instructions (including workspace path), tool availability, credentials, HTTP rules, rule cascade, skills, memory, and recent conversation history.
+Session configuration is assembled directly within `message-handler.ts` — there is no separate config builder. The prompt is assembled by `prompt-builder.ts` from core instructions (including workspace path), tool availability, vault secrets, HTTP rules, rule cascade, skills, memory, and recent conversation history.
 
 ### `resolveProvider(profileName, providers)`
 
@@ -92,7 +93,7 @@ assembleTools(teamConfig, teamName, deps, registry, profileName, modelId, ctx,
               providerSecrets, credValues, sourceChannelId?): Promise<ToolSet>
 ```
 
-Builds the complete tool set: built-in tools (with guards and audit wrappers), org tools, trigger tools, browser tools, web-fetch tool, credential tools, subagent tools, and external MCP tools.
+Builds the complete tool set: built-in tools (with guards and audit wrappers), org tools, trigger tools, browser tools, web-fetch tool, vault tools (`vault_set`, `vault_get`, `vault_list`, `vault_delete`), subagent tools, and external MCP tools.
 
 ## Built-in Tools
 
@@ -101,23 +102,24 @@ Six built-in tools replace the Claude Agent SDK's preset tools. Each is defined 
 | Tool | Guards |
 |---|---|
 | Read | Workspace boundary (path must be within team cwd or allowed dirs) |
-| Write | Workspace boundary + governance (blocks system-rules, admin-rules, config.yaml) + credential write guard |
-| Edit | Workspace boundary + governance + credential write guard |
+| Write | Workspace boundary + governance (blocks system-rules, admin-rules, config.yaml) + vault `is_secret=1` write guard |
+| Edit | Workspace boundary + governance + vault `is_secret=1` write guard |
 | Glob | Workspace boundary |
 | Grep | Workspace boundary |
-| Bash | Credential protection (blocks file writes containing credential values) |
+| Bash | Vault secret protection (blocks file writes containing vault secret values) |
 
-All tools are wrapped with `withAudit()` for structured logging with credential scrubbing.
+All tools are wrapped with `withAudit()` for structured logging with vault secret scrubbing.
 
 ## Inline Tool Assembly
 
-Organization, trigger, browser, and web-fetch tools are defined as inline AI SDK `tool()` definitions — no HTTP transport or MCP bridge. Each builder function receives an `OrgToolContext` constructed from session dependencies (see [[Organization-Tools#OrgToolContext]]):
+Organization, trigger, browser, web-fetch, and vault tools are defined as inline AI SDK `tool()` definitions — no HTTP transport or MCP bridge. Vault tools (`vault_set`, `vault_get`, `vault_list`, `vault_delete`) follow the same pattern. Each builder function receives an `OrgToolContext` constructed from session dependencies (see [[Organization-Tools#OrgToolContext]]):
 
 ```typescript
-const orgTools    = buildOrgTools(ctx);       // 13 org tools (spawn_team, delegate_task, ...)
+const orgTools    = buildOrgTools(ctx);       // 12 org tools (spawn_team, delegate_task, ...)
 const trigTools   = buildTriggerTools(ctx);    // 6 trigger tools (create_trigger, ...)
 const brTools     = buildBrowserTools(ctx);    // 8 browser tools (conditional on @playwright/mcp)
 const fetchTool   = buildWebFetchTool(ctx);    // 1 web fetch tool with SSRF guards
+const vaultTools  = buildVaultTools(ctx);      // 4 vault tools (vault_set, vault_get, vault_list, vault_delete)
 ```
 
 All tool definitions are wrapped with `withAudit()` for structured logging and credential scrubbing. Within each partition (org, trigger, browser), tools are sorted alphabetically by key for prompt cache stability — deterministic key order means the tools block in the system prompt hashes identically across sessions.

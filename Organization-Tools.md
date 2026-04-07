@@ -20,6 +20,7 @@ interface OrgToolContext {
   runDir: string;             // .run/ directory path
   browserRelay?: BrowserRelay;     // present only if team has browser: config
   senderTrustStore: SenderTrustStore; // sender trust management (SQLite)
+  vaultStore: VaultStore;             // team vault key-value store (SQLite)
 }
 ```
 
@@ -51,21 +52,29 @@ Direct function calls. No serialization. No HTTP roundtrip. The AI SDK calls `ex
 
 | Tool | Purpose | Enforcement |
 |------|---------|-------------|
-| `spawn_team(name, config_path?, description?, scope_accepts?, init_context?, credentials?)` | Create a new team session from config. Optionally passes user context and credentials. Auto-queues bootstrap task. | Records parent-child in org tree. Validates config. Bootstrap task inherits originating channel. |
+| `spawn_team(name, config_path?, description?, scope_accepts?, init_context?, credentials?)` | Create a new team session from config. Optionally passes user context. Credentials are written to `team_vault` via `vault_set` with `is_secret=1`. Child retrieves them with `vault_get`. Auto-queues bootstrap task. Bootstrap also creates a disabled `learning-cycle` trigger for the team (nightly cron with per-team jitter). | Records parent-child in org tree. Validates config. Bootstrap task inherits originating channel. |
 | `delegate_task(team, task, priority?)` | Send a task to a child team | Validates caller is parent. Enqueues in priority queue. Threads originating channel for notification routing. |
 | `query_team(team, query)` | Synchronously query a child team and return its response | Validates caller is parent. |
 | `escalate(message, reason?)` | Send an issue to the caller's parent | Delivers to immediate parent only. Logged with correlation ID. |
 | `send_message(target, message)` | Direct message to parent or child | Validates target is caller's direct parent or child. |
 | `get_status(team?)` | Query status of managed teams | Returns only the caller's own children. Shows queue depth, current task, pending tasks. |
 | `list_teams(recursive?)` | List child teams with descriptions, scope keywords, and status for routing decisions | Returns only the caller's own children (and optionally their descendants). Provides team name, description, keywords, status, queue depth. |
-| `get_credential(key)` | Retrieve a credential value at runtime | Returns the raw value from the team's `config.yaml` credentials section. Never logged or exposed in prompts. |
-| `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
+| `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team. No learning-specific fields — `scope_keywords` changes affect the next learning cycle automatically. | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
 | `shutdown_team(name, cascade?)` | End a child team's session and clean up all team data | Terminates session. Deletes all team-scoped DB rows (including `memories`, `memory_chunks`). Removes `.run/teams/{name}/` directory. With `cascade: true`, recursively shuts down all descendants depth-first. |
 | `add_trusted_sender(channel_type, sender_id, channel_id?, trust_level?)` | Grant trust to a sender on a channel. Writes to `sender_trust` table with `granted_by="admin"`. | Validates `channel_type` exists. |
 | `revoke_sender_trust(channel_type, sender_id, channel_id?)` | Remove trust or explicitly deny a sender. Revoking removes the row; denying sets `trust_level="denied"`. | Validates sender exists in DB. |
 | `list_trusted_senders(channel_type?, trust_level?)` | View trust status across channels. Read-only query on `sender_trust` table. | None (read-only). |
 
 > **Note:** The trust management tools (`add_trusted_sender`, `revoke_sender_trust`, `list_trusted_senders`) are available to the main agent only. Child teams cannot manage sender trust.
+
+### vault-tools.ts
+
+| Tool | Purpose | Enforcement |
+|------|---------|-------------|
+| `vault_set(key, value, is_secret?)` | Store a key-value pair in the team vault | Rejects if key has `is_secret=1` and caller is not the owning team. Scoped to caller's team. |
+| `vault_get(key)` | Retrieve a value from the team vault | Secret values scrubbed from audit logs. Returns raw value to caller. |
+| `vault_list(prefix?)` | List keys in the team vault | Values omitted for `is_secret=1` entries. Returns keys and metadata only for secrets. |
+| `vault_delete(key)` | Remove a key from the team vault | Rejects if key has `is_secret=1`. Scoped to caller's team. |
 
 ### memory-tools.ts
 
@@ -158,13 +167,13 @@ Routing decisions are made by the LLM (parent agent), not by keyword-matching co
 ### Workflow
 
 1. Parent calls `list_teams(recursive: true)` to see its children (and optionally the full subtree)
-2. Each entry includes: team name, description, scope keywords (as routing hints), status, and pending queue depth
+2. Each entry includes: team name, description, scope keywords (as routing hints and learning domain signal), status, and pending queue depth
 3. The parent LLM reads the team descriptions and keywords, then decides which child best fits the task
 4. Parent calls `delegate_task` or `query_team` targeting the chosen child
 
-Scope keywords are stored in the `scope_keywords` SQLite table and serve as **routing hints** for the LLM -- they help the parent agent understand what each team handles. There is no automated keyword-matching gate; the LLM makes the routing decision using the full context of the task and the available teams.
+Scope keywords are stored in the `scope_keywords` SQLite table and serve dual purpose: **routing hints** for the LLM and **learning domain signal** for autonomous learning -- they help the parent agent understand what each team handles and define the domain the team's learning system explores. There is no automated keyword-matching gate; the LLM makes the routing decision using the full context of the task and the available teams.
 
-When creating teams without a `config_path`, providing `scope_accepts` keywords is recommended so that `list_teams` can surface useful routing metadata to parent agents.
+When creating teams without a `config_path`, providing `scope_accepts` keywords is recommended so that `list_teams` can surface useful routing metadata to parent agents and the learning system can derive its search domain.
 
 ---
 

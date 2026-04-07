@@ -198,3 +198,67 @@ not your direct parent or children.
 - No ability to modify global rules
 - No persistent memory between sessions except through SQLite memory entries
 ```
+
+---
+
+## Autonomous Learning
+
+Autonomous learning is a scheduled self-improvement mechanism. Where the evolution flow above is reactive (an agent encounters a problem and proposes a fix), autonomous learning is proactive: a team periodically seeks out new knowledge relevant to its domain and integrates validated findings into its skills and rules.
+
+Learning runs as a triggered task on the team's schedule. The parent creates and manages the learning trigger — teams cannot create their own learning triggers. See [[Triggers]] for the trigger configuration.
+
+### 6-Phase Learning Cycle
+
+Each learning cycle follows a fixed sequence:
+
+```
+1. JOURNAL READ      Read the vault journal to recall prior learning state
+                        |
+2. TOPIC ANALYSIS    Identify knowledge gaps from recent tasks and current skills
+                        |
+3. WEB DISCOVERY     Search external sources for relevant new information
+                        |
+4. VALIDATION        Cross-reference findings against multiple sources
+                        |
+5. STORAGE           Store validated knowledge as memory entries
+                        |
+6. JOURNAL UPDATE    Write cycle results to the vault journal (topics explored, findings, next priorities)
+```
+
+**Duration checkpoints:** Elapsed time is checked before each Phase 2 topic iteration and each Phase 3 URL fetch. If `max_duration_minutes` (default 30) is exceeded, the in-progress operation completes, then the cycle skips to Phase 6 (JOURNAL UPDATE) to persist state and exits gracefully. A session at 29:50 starting a fetch will complete that fetch, write the journal, and then exit — total elapsed time may slightly exceed the budget.
+
+**Journal Read** loads the team's prior learning context so cycles build on each other rather than repeating work. **Topic Analysis** examines recent task history and existing skills to find gaps — what questions came up that the team could not answer confidently? **Web Discovery** searches external sources scoped to the team's domain. **Validation** determines confidence through cross-domain corroboration — findings are cross-referenced against sources from different root domains, with near-duplicate content (mirrors, syndication) counted as a single source. Sources on the deprioritized list are skipped. Confidence maps directly to independent source count: 3+ different root domains → high, 2 → medium, 1 → low. **Storage** persists validated findings as memory entries, with storage type determined by corroboration: 2+ independent root domains qualify a finding as a lesson, while single-source findings are stored as reference only. **Journal Update** records what was explored, what was found, updates the deprioritized sources list if contradictions were found, prunes expired entries, and sets next priorities.
+
+### Vault Journal for Progression
+
+Learning progression is tracked in the team's vault journal, not in memory. The vault journal is operational state — it records what topics have been explored, what findings were made, and what the next priorities are. This separation keeps memory focused on knowledge (facts, lessons, references) while the journal handles the learning process itself.
+
+The journal enables continuity across sessions. When a new learning cycle starts, it reads the journal to understand where the last cycle left off, avoiding redundant exploration and building incrementally on prior work.
+
+### Parent-Only Trigger Management
+
+Bootstrap creates a disabled `learning-cycle` trigger for every team. Teams cannot create, enable, disable, or modify their own learning triggers. All trigger management flows through the parent:
+
+- `enable_trigger(team, "learning-cycle")` — activates the nightly learning cycle
+- `disable_trigger(team, "learning-cycle")` — stops future firings (current session completes)
+
+This ensures:
+
+- Learning schedules are coordinated across the team hierarchy
+- A team cannot increase its own resource consumption by adjusting its learning frequency
+- Parents maintain oversight of what their children are learning and how often
+
+If a team determines that its learning cycle needs adjustment (different schedule, different focus areas), it uses `escalate()` to request the change from its parent. The parent evaluates the request and updates the trigger configuration if appropriate.
+
+### Runtime Tool Bundle Check
+
+When the learning-cycle trigger fires, the skill checks that all 6 tools in the required tool bundle are present in the team's `allowed_tools` before executing:
+
+1. `web_fetch`
+2. `vault_set`
+3. `vault_get`
+4. `memory_save`
+5. `memory_search`
+6. `memory_list`
+
+If any tool is missing, the skill logs a warning naming the missing tool(s) and exits without error. The trigger remains enabled — tools may be added to the team later, and the next nightly firing will re-check. This runtime gate means triggers can be created at bootstrap regardless of whether the team has the required tools yet.

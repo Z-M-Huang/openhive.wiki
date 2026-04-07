@@ -8,7 +8,8 @@ Channel adapters connect external messaging systems to OpenHive. Each adapter im
 |---|---|---|---|
 | `WsAdapter` | WebSocket (`/ws`) | `ws:{random-hex}` | Browser UIs, API clients, testing |
 | `DiscordAdapter` | Discord.js | Discord snowflake (e.g., `123456789`) | Discord bot integration |
-| `CLIAdapter` | stdin/stdout | `cli` | Local development, debugging |
+
+The WebSocket adapter is config-driven: set `ws: { enabled: true }` in `channels.yaml` to activate it.
 
 ## WebSocket Protocol
 
@@ -102,7 +103,6 @@ Each adapter extracts a `senderId` that TrustGate uses for trust evaluation:
 
 | Adapter | senderId | Source | Notes |
 |---|---|---|---|
-| `CLIAdapter` | `local` | Hardcoded | Always trusted — no trust evaluation needed. CLI is a local-only interface. |
 | `DiscordAdapter` | `message.author.id` | Discord snowflake | Unique per Discord user (e.g., `291730823...`). Evaluated against the channel's trust policy. |
 | `WsAdapter` | `X-Sender-Id` header | WebSocket upgrade request | Required for channels with a deny policy. Assertion-based — suitable for internal/trusted networks only. Not cryptographically verified. |
 
@@ -137,10 +137,6 @@ discord:
   watched_channels:
     - "123456789"
 ```
-
-## CLI Adapter
-
-The CLI adapter reads from stdin and writes to stdout. It uses a fixed channel ID of `cli` and is enabled when no other adapters are configured (or via config). Topics are tracked internally — no output prefixes are used.
 
 ## Interaction Logging
 
