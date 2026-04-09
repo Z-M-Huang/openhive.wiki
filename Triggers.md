@@ -16,12 +16,12 @@ Triggers are created and managed via 6 inline AI SDK tools (defined in trigger-t
 
 | Tool | Purpose | Who Can Call |
 |---|---|---|
-| `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?)` | Create a new trigger in `pending` state | Parent of target team |
+| `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?, overlap_policy?)` | Create a new trigger in `pending` state | Parent of target team |
 | `enable_trigger(team, trigger_name)` | Activate a pending or disabled trigger and register its handler | Parent of target team |
 | `disable_trigger(team, trigger_name)` | Deactivate a trigger and unregister its handler | Parent of target team |
 | `list_triggers(team)` | List all triggers and their states for a team | Parent of target team |
 | `test_trigger(team, trigger_name, max_turns?)` | Fire a trigger once for testing without changing its state. Returns `taskId`. | Parent of target team |
-| `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?)` | Update trigger config, task, or settings without recreating | Parent of target team |
+| `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?, overlap_policy?)` | Update trigger config, task, or settings without recreating | Parent of target team |
 
 ### Trigger State Machine
 
@@ -65,6 +65,9 @@ Triggers are persisted in the SQLite `trigger_configs` table:
 | `max_turns` | INTEGER | Max SDK turns for the triggered task (default: 100) |
 | `failure_threshold` | INTEGER | Consecutive failures before circuit breaker trips (default: 3) |
 | `consecutive_failures` | INTEGER | Current failure count |
+| `overlap_policy` | TEXT | Instance overlap behavior: `skip-then-replace` (default), `always-skip`, `always-replace`, `allow` |
+| `overlap_count` | INTEGER | Consecutive overlap counter (default: 0) |
+| `active_task_id` | INTEGER | Soft reference to current task (pending or running) in `task_queue` (nullable) |
 | `disabled_reason` | TEXT | Why the trigger was disabled (if applicable) |
 | `created_at` | TEXT | ISO timestamp |
 | `updated_at` | TEXT | ISO timestamp |
@@ -103,21 +106,109 @@ On `shutdown_team`, triggers for that team are automatically removed — both th
 
 Each trigger has a configurable `failure_threshold` (default: 3). When a triggered task fails consecutively, the circuit breaker trips:
 
-1. `reportTaskOutcome(team, triggerName, false)` increments the failure counter in `trigger_configs`
-2. When `consecutive_failures >= failure_threshold`, the trigger is set to `disabled` state
-3. The trigger is unregistered from the engine (stops firing)
-4. `onTriggerDeactivated` callback notifies the system (logged as a warning)
-5. A success resets the failure counter to 0
+1. `reportTaskOutcome(team, triggerName, taskId, success)` is called when a triggered task completes. The `taskId` identifies the specific task for overlap state management (see [[#Overlap State Lifecycle]]).
+2. If the task is already marked `cancelled` (by overlap replacement), the outcome is coerced to `cancelled` — no failure count increment, no status overwrite.
+3. For non-coerced failures: `consecutive_failures` is incremented in `trigger_configs`
+4. When `consecutive_failures >= failure_threshold`, the trigger is set to `disabled` state
+5. The trigger is unregistered from the engine (stops firing)
+6. `onTriggerDeactivated` callback notifies the system (logged as a warning)
+7. A non-coerced success resets the failure counter to 0
 
 Disabled triggers can be re-enabled via the `enable_trigger` tool.
+
+## Instance Overlap Policy
+
+When a trigger fires while a previous instance of the **same trigger** is still running, the engine applies a graduated overlap policy instead of unconditionally enqueuing a new task. This prevents resource waste from duplicate work and handles stuck instances gracefully.
+
+### Overlap Policies
+
+| Policy | Behavior |
+|--------|----------|
+| `skip-then-replace` (default) | First overlap: skip firing, alert user. Second consecutive overlap: cancel old instance, start new, alert user. |
+| `always-skip` | Every overlap is skipped. The old instance always runs to completion. |
+| `always-replace` | Every overlap immediately cancels the old instance and starts a new one. |
+| `allow` | No overlap detection. `active_task_id` is not tracked (stays NULL). Pre-ADR-34 behavior. |
+
+### Decision Flow
+
+The overlap check runs **after** deduplication and rate limiting but **before** `delegateTask`. For non-replacement paths (skip, normal fire), the check-and-act executes within a single SQLite transaction. Replacement is a multi-step sequence (see [[#Cancellation Mechanism]]). A skipped overlap consumes the firing event — it is not replayed later.
+
+```mermaid
+flowchart TD
+    A[Trigger fires] --> B{overlap_policy = allow?}
+    B -->|Yes| C["delegateTask — no overlap check, active_task_id stays NULL"]
+    B -->|No| D[Read active_task_id from trigger_configs]
+    D --> E{active_task_id is NULL?}
+    E -->|Yes| F[No overlap — reset overlap_count to 0]
+    F --> G["delegateTask → store new task ID in active_task_id"]
+    E -->|No| H{Referenced task still active in task_queue?}
+    H -->|"No (done/failed/cancelled)"| I["Stale reference — clear active_task_id, reset overlap_count"]
+    I --> G
+    H -->|"Yes (pending or running)"| J{Apply overlap_policy}
+    J -->|skip-then-replace| K{overlap_count == 0?}
+    K -->|Yes| L["Increment overlap_count to 1, SKIP firing, send alert"]
+    K -->|No| M["CANCEL old task, reset overlap_count to 0"]
+    M --> G
+    J -->|always-skip| L
+    J -->|always-replace| M
+```
+
+**Active vs. stale.** The overlap check treats a referenced task as active if its status is `pending` or `running` — both indicate the trigger's previous work is still in the pipeline. Only terminal states (`done`, `failed`, `cancelled`) are treated as stale references. This prevents duplicate enqueuing when a trigger fires twice before the first task starts running.
+
+### Task Status: `cancelled`
+
+Overlap cancellation introduces a new terminal task status. The task state machine becomes:
+
+```
+pending → running → done | failed | cancelled
+```
+
+- `cancelled` is set by the engine when the overlap policy forces replacement of a running task
+- `cancelled` tasks are **terminal** — they are NOT reset to `pending` on restart
+- `cancelled` does **not** count as a failure for circuit breaker purposes (cancellation ≠ failure)
+
+### Cancellation Mechanism
+
+When the overlap policy forces replacement, the engine performs three ordered steps:
+
+1. **Mark the old task** as `cancelled` in `task_queue` (SQLite). `active_task_id` is not cleared in this step — it still references the old task until step 3 overwrites it.
+2. **Abort the old session** via `session.abort()` — this is an in-memory best-effort operation that terminates the AI SDK `streamText()` call, stopping token generation and tool execution.
+3. **Enqueue the new task** via `delegateTask` and overwrite `active_task_id` with the new task's ID (SQLite).
+
+Steps 1 and 3 are SQLite operations. Step 2 is in-memory. If step 2 fails (abort throws), the old task is already marked `cancelled` in the DB — the session will be cleaned up on next idle timeout or restart. If step 3 fails (enqueue throws), the old task is cancelled and `active_task_id` still references it (now terminal) — the next trigger firing will see a stale reference, clear it, and proceed normally.
+
+**Stale outcome guard.** Once a task is marked `cancelled`, any subsequent `reportTaskOutcome` call for that task ID is **coerced to `cancelled`** regardless of the reported outcome. A stale `done` or `failed` from a session that completed in the narrow window before `session.abort()` took effect does not overwrite the `cancelled` status and does not increment `consecutive_failures`. This preserves the "`cancelled` is terminal and not a failure" contract.
+
+**Relation to ADR-9.** ADR-9 prohibits priority-based preemption of different tasks in the queue. Overlap cancellation is a narrow carve-out: the trigger engine may abort its own trigger's stale session when the overlap policy requires replacement. This is not one task preempting another — it is the engine reclaiming a stuck resource of the same trigger. ADR-9's no-preemption guarantee for cross-task priority ordering remains intact.
+
+### Overlap State Lifecycle
+
+- **Task completion** (`reportTaskOutcome` for done/failed/cancelled): clears `active_task_id` to NULL and resets `overlap_count` to 0 **only if `active_task_id` matches the finishing task's ID**. If the IDs don't match (replacement already occurred), overlap state is not modified. If the task is already marked `cancelled`, the reported outcome is coerced to `cancelled` — no status overwrite, no `consecutive_failures` increment. Circuit breaker logic applies independently to non-coerced outcomes only.
+- **Trigger disabled** (via `disable_trigger` or circuit breaker): `overlap_count` is reset to 0. `active_task_id` is **not** cleared — if a task is still running, it completes normally (consistent with learning trigger behavior). The stale reference check at next fire handles expired refs.
+- **Trigger re-enabled** (via `enable_trigger`): `overlap_count` starts at 0. `active_task_id` is not cleared — if a task from before the disable is still running, overlap detection applies correctly on the next firing; if it finished, the stale reference check handles it.
+- **Restart recovery**: all `active_task_id` values are cleared and `overlap_count` reset to 0 (see [[Durability-Recovery]]). Sessions are destroyed on restart, so no running instances exist to overlap with.
+
+### Non-Participating Firings
+
+- **`test_trigger`** does NOT set `active_task_id` and does not participate in overlap tracking. It is a one-off diagnostic firing — it neither triggers overlap detection nor blocks subsequent scheduled firings.
+- **Recovered tasks** (reset to `pending` after restart) are not tracked. Overlap state is cleared on restart, and the first normal firing after restart sets `active_task_id` fresh.
+
+### Overlap Alerts
+
+Overlap events generate engine-level system notifications (not LLM-driven decisions). The alert includes: trigger name, team, action taken (skipped or replaced), and how long the old instance has been running.
+
+**Routing by trigger type:**
+
+- **Keyword/message triggers** — alert sent to `sourceChannelId` and `topic_id` (if conversation threading is active), consistent with standard trigger notification routing (see [[Conversation-Threading]])
+- **Schedule triggers** — no `sourceChannelId` or `topic_id`; alert delivered via `escalate()` to the parent team, consistent with how the learning cycle handles schedule trigger notifications
 
 ## Notification Routing & Policy
 
 When a trigger fires, the originating channel ID is threaded through to the task queue via `sourceChannelId`. When conversation threading is active, a `topic_id` is also carried through for routing notifications to the correct topic (see [[Conversation-Threading]]). When the task completes, the notification is sent to the originating channel and topic.
 
 - **Keyword/message triggers**: notification goes to the channel (and topic, if available) where the triggering message was received
-- **Schedule triggers**: no originating channel or topic; `topic_id` is null. Notification routing depends on how the trigger was enabled
-- **Tasks without a source channel**: logged as an error — every task should have a `sourceChannelId`
+- **Schedule triggers**: no originating channel or topic; `sourceChannelId` and `topic_id` are null. Results are stored in the task queue but not pushed to any channel. If the triggered task determines its result warrants attention, it uses `escalate()` to notify the parent team (see learning trigger for the canonical example). This is not an error — schedule triggers are inherently non-notifying unless the agent escalates.
+- **Tasks without a source channel from non-schedule sources**: logged as an error — keyword and message triggers should always have a `sourceChannelId`
 
 ### LLM-Based Notification Decisions
 

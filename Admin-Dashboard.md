@@ -21,9 +21,9 @@ Operator dashboard for observing OpenHive system state. The agent acts; the dash
 
 ## Overview
 
-The admin dashboard is a read-only operator tool served from the same Docker container as the main process. It provides consolidated views of system health, org structure, task queues, logs, memories, triggers, and conversation history -- everything an operator needs to diagnose issues without running SQLite queries.
+The admin dashboard is an observability-first operator tool served from the same Docker container as the main process. It provides consolidated views of system health, org structure, task queues, logs, memories, triggers, conversation history, and plugin tool state -- everything an operator needs to diagnose issues without running SQLite queries.
 
-The only write operation is trigger enable/disable toggling. All other mutations go through the agent via normal channels.
+The only dashboard-initiated mutations are trigger enable/disable toggling and plugin tool lifecycle actions (deprecate/remove). All other mutations go through the agent via normal channels.
 
 **Access model:** Local-only. No authentication. For remote access, front the dashboard with a reverse proxy that provides auth (Traefik, Cloudflare Tunnel, or similar).
 
@@ -45,7 +45,7 @@ Zero frontend build toolchain. Files in `/app/public/` are served as-is. The API
 
 ## REST API Endpoints
 
-All endpoints are mounted under `/api/v1`. Responses are JSON. The API is read-only except for trigger state toggling.
+All endpoints are mounted under `/api/v1`. Responses are JSON. The API is read-only except for trigger state toggling and plugin tool lifecycle actions (deprecate/remove).
 
 | Endpoint | Method | Purpose |
 |---|---|---|
@@ -72,13 +72,69 @@ All endpoints are mounted under `/api/v1`. Responses are JSON. The API is read-o
 
 **Future:** `/api/v1/trust/audit` (GET) -- trust audit log with `since`, `decision`, `limit` filters. Deferred until the trust model ships.
 
+### Plugin Tool Management Endpoints
+
+Plugin tool lifecycle and security audit endpoints:
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/api/v1/tools` | GET | List all plugin tools across teams (`team` filter optional) |
+| `/api/v1/tools/:team/:name` | GET | Single tool detail (source code, verification status, security scan results) |
+| `/api/v1/tools/:team/:name/deprecate` | POST | Mark tool as deprecated (prevents new sessions from loading) |
+| `/api/v1/tools/:team/:name/remove` | POST | Delete tool file (requires deprecated status first) |
+| `/api/v1/tools/audit` | GET | Recent tool invocations, blocked attempts, security violations |
+
+`/api/v1/tools` and `/api/v1/tools/:team/:name` read lifecycle state and verification summaries from the SQLite `plugin_tools` table, then join source code from `.run/teams/{team}/plugins/{name}.ts`. `deprecate` updates the SQLite row to `deprecated`; `remove` deletes the file and archives the metadata row (status set to `removed`, row preserved for audit trail).
+
+**Tool listing response:**
+```json
+{
+  "data": [
+    {
+      "team": "engineering",
+      "name": "deploy_service",
+      "namespaced_name": "engineering.deploy_service",
+      "file": ".run/teams/engineering/plugins/deploy_service.ts",
+      "status": "active",
+      "verification": { "typescript": true, "security_scan": true },
+      "created_at": "2026-04-08T20:00:00Z",
+      "last_verified_at": "2026-04-08T20:00:00Z",
+      "invocations_24h": 42
+    }
+  ],
+  "total": 15
+}
+```
+
+**Tool detail response:**
+```json
+{
+  "data": {
+    "team": "engineering",
+    "name": "deploy_service",
+    "status": "active",
+    "source_code": "// TypeScript tool() definition...",
+    "verification": {
+      "typescript": { "valid": true, "errors": [] },
+      "interface": { "hasDescription": true, "hasParameters": true, "hasExecute": true },
+      "security": { "forbiddenPatterns": [], "detectedSecrets": [], "passed": true }
+    },
+    "skills_using": ["deploy", "release"],
+    "invocations_24h": 42,
+    "last_invocation": "2026-04-08T21:30:00Z"
+  }
+}
+```
+
+In both responses, `status` and `verification` come from persisted SQLite metadata; `source_code` comes from the plugin file on disk.
+
 **Vault API security note:** The `/api/v1/vault` and `/api/v1/vault/:team/:key` endpoints NEVER return the `value` field for entries where `is_secret=1`. Not even masked. The response includes `key`, `is_secret`, `updated_by`, `created_at`, and `updated_at` -- but the value is omitted entirely. This matches the `vault_list` tool behavior (see [[Organization-Tools]]).
 
 ---
 
 ## Dashboard Views
 
-Nine views ship in v1. Each corresponds to a primary data domain and one or more API endpoints.
+Ten views ship in v1. Each corresponds to a primary data domain and one or more API endpoints.
 
 ### 1. System Health Overview
 
@@ -101,7 +157,7 @@ Visual hierarchy of the team structure.
 
 Operational view of the task pipeline.
 
-- Pending, running, completed, and failed tasks
+- Pending, running, done, failed, and cancelled tasks
 - Filters: team, task type, priority, status
 - Sortable columns with pagination
 - Task detail on click (full task record, delegator, result)
@@ -128,8 +184,12 @@ View and manage trigger state machines.
 
 - All triggers with current state (pending, active, disabled), type, failure count
 - Filter by team and state
-- Enable/disable toggles -- the only write operation in the dashboard
+- Enable/disable toggles
 - Failure count and circuit-breaker status visible per trigger
+- Overlap policy per trigger (`skip-then-replace`, `always-skip`, `always-replace`, `allow`)
+- Overlap count: current consecutive overlap counter (0 = normal, 1+ = has been skipped)
+- Active task ID: links to task queue entry when a triggered task is pending or running
+- Visual badge when a trigger is in "overlap skipped" state (overlap_count > 0)
 
 ### 7. Conversation History
 
@@ -166,6 +226,21 @@ Monitor autonomous learning cycle progression.
 - Sources visited expandable per topic: URL, `last_fetched`, `yielded_finding` status
 - Click-through to full journal via `/api/v1/learning/:team/journal`
 
+### 10. Plugin Tools Manager
+
+View and manage team-local plugin tools.
+
+- Filter by team name
+- List all plugin tools with namespaced name, verification status, invocation count
+- Status indicators: active, deprecated, failed verification
+- Click-through to tool detail: source code, verification results, security scan
+- Lifecycle state and verification badges are sourced from the SQLite `plugin_tools` table; source code is read from the team plugin directory
+- Lifecycle actions:
+  - **Deprecate** — marks tool as deprecated, prevents new sessions from loading it
+  - **Remove** — deletes tool file (requires deprecated status first)
+- Security audit view: recent invocations, blocked attempts, forbidden pattern detections
+- Skills using each tool: shows which skills declare the tool in `## Required Tools`
+
 ---
 
 ## Frontend File Structure
@@ -186,6 +261,7 @@ public/
       conversations.js         # Conversation History
       vault-browser.js         # Vault Browser (secret values never shown)
       learning.js              # Learning Status (journal + topic coverage)
+      plugin-tools.js          # Plugin Tools Manager (list, detail, lifecycle)
     components/
       table.js                 # Reusable sortable/filterable table
       tree.js                  # Tree renderer for org hierarchy

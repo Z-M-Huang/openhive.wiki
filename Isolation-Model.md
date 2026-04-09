@@ -45,3 +45,40 @@ Invariant enforcement uses three layers:
 5. **Inbound trust gating** -- TrustGate evaluates all inbound messages against sender trust policy before any LLM processing. Code-enforced, not LLM-dependent (see [[Architecture-Decisions#ADR-30]]).
 
 No single layer is trusted alone.
+
+## Plugin Tool Sandboxing
+
+Plugin tools (team-local TypeScript tools in `.run/teams/{name}/plugins/`) operate within additional sandboxing constraints:
+
+### Static Analysis (Pre-Load)
+
+Before a plugin tool is loaded into a session:
+
+1. **Forbidden pattern detection** — AST analysis blocks:
+   - Shell command injection patterns
+   - Dynamic code evaluation
+   - Unsandboxed network requests to non-allowlisted domains
+
+2. **Secret scanning** — Regex + entropy analysis detects:
+   - Hardcoded API keys
+   - Hardcoded tokens/passwords
+   - Environment variable indirection (redacted in logs)
+
+3. **TypeScript validation** — `tsc --noEmit` verifies syntax
+
+### Runtime Isolation
+
+| Isolation Aspect | Mechanism |
+|------------------|-----------|
+| Namespace | Tools prefixed with `{team_name}.` |
+| Directory | Only `.run/teams/{name}/plugins/` is scanned |
+| Boundary | `assertInsideBoundary(runDir, path)` in execute() |
+| Audit | `withAudit()` wrapper logs all invocations |
+
+### Verification Flow
+
+```
+Plugin tool created → TypeScript typecheck → Security scan → Interface validation → Namespaced registration
+```
+
+If any step fails, the tool is rejected with actionable error guidance.

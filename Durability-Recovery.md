@@ -23,7 +23,7 @@ When a team is shut down, **all** its team-scoped data is permanently deleted:
 - `org_tree`, `scope_keywords` rows
 - `memories`, `memory_chunks` rows (and associated FTS/embedding entries)
 - `trigger_configs` rows (and in-memory trigger handlers)
-- `task_queue` rows (pending, running, and completed)
+- `task_queue` rows (pending, running, done, failed, and cancelled)
 - `escalation_correlations` rows (both source and target directions)
 - `channel_interactions` rows
 - Delete `team_vault` entries (`WHERE team_name = ?`)
@@ -45,7 +45,8 @@ flowchart TD
     A[Container starts] --> B[Bootstrap loads config]
     B --> C[Load org tree from SQLite]
     C --> D[Reset running tasks to pending]
-    D --> D2[Mark all topic sessions as idle]
+    D --> D1[Reset trigger overlap state]
+    D1 --> D2[Mark all topic sessions as idle]
     D2 --> E[Start main agent]
     E --> F[Resume trigger engine]
     F --> G[Pending tasks picked up on demand]
@@ -56,19 +57,20 @@ flowchart TD
 
 On restart:
 1. Load org tree from SQLite (who are the teams, what are the parent-child relationships)
-2. `startup-recovery.ts` resets any `running` tasks back to `pending` and identifies teams with pending work
-3. Mark all topic sessions as `idle` in the `topics` table. Topic sessions are disposable — metadata (name, state, channel mapping) survives in SQLite, but in-memory sessions are lost. The next message to a topic rehydrates it with conversation history from `channel_interactions` filtered by `topic_id`. See [[Conversation-Threading]].
-4. Pending tasks are picked up by normal task processing as new messages arrive or triggers fire (sessions are spawned on demand, not eagerly re-created)
-5. Memory entries in SQLite provide context continuity across fresh sessions
-6. Load active triggers from SQLite `trigger_configs` table via `triggerEngine.loadFromStore()`
-7. Resume the Trigger Engine (schedule handlers start firing)
+2. `startup-recovery.ts` resets any `running` tasks back to `pending` and identifies teams with pending work. `cancelled` tasks are terminal and are NOT reset.
+3. Reset trigger overlap state: `UPDATE trigger_configs SET overlap_count = 0, active_task_id = NULL`. All sessions are destroyed on restart, so no running instances exist to overlap with. Consistent with ADR-10 (disposable sessions) and ADR-34 (overlap policy).
+4. Mark all topic sessions as `idle` in the `topics` table. Topic sessions are disposable — metadata (name, state, channel mapping) survives in SQLite, but in-memory sessions are lost. The next message to a topic rehydrates it with conversation history from `channel_interactions` filtered by `topic_id`. See [[Conversation-Threading]].
+5. Pending tasks are picked up by normal task processing as new messages arrive or triggers fire (sessions are spawned on demand, not eagerly re-created)
+6. Memory entries in SQLite provide context continuity across fresh sessions
+7. Load active triggers from SQLite `trigger_configs` table via `triggerEngine.loadFromStore()`
+8. Resume the Trigger Engine (schedule handlers start firing)
 
 ## Crash During Task Execution
 
 If a session dies mid-task (container restart, OOM kill, unexpected exception, etc.), recovery happens at the next container startup:
 
 1. **Session is lost.** The SDK `query()` session is disposable -- there is nothing to resume.
-2. **Recovery runs at startup.** `startup-recovery.ts` scans the `task_queue` table and resets any tasks with status `running` back to `pending` (startup-recovery.ts:42). There is no runtime session-loss detection or health check -- recovery is startup-only.
+2. **Recovery runs at startup.** `startup-recovery.ts` scans the `task_queue` table and resets any tasks with status `running` back to `pending` (startup-recovery.ts:42). `cancelled` tasks are terminal and are not reset. There is no runtime session-loss detection or health check -- recovery is startup-only.
 3. **Pending tasks re-dispatched.** The normal restart recovery flow (see above) re-spawns team sessions and feeds them the now-pending tasks.
 4. **Memory provides continuity.** The team's memory entries in SQLite give the fresh session context from before the crash.
 

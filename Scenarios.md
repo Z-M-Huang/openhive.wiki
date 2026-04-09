@@ -199,17 +199,27 @@ sequenceDiagram
 
 ## 4. Trigger Fires a Task
 
-### Happy Path
+### Happy Path (keyword/message trigger)
 
-1. Schedule trigger "daily-report" fires at 9:00 AM (see [[Triggers#Execution Flow]])
-2. Engine checks: trigger is active, not rate-limited, event not deduplicated
-3. Trigger engine calls `delegateTask(team, task)` -- enqueues in `task_queue` (type: `trigger`, correlationId: `trigger:daily-report:<uuid>`)
+1. Keyword trigger "deploy-monitor" fires on keyword match in a channel (see [[Triggers#Execution Flow]])
+2. Engine checks: trigger is active, not rate-limited, event not deduplicated, overlap policy allows firing
+3. Trigger engine calls `delegateTask(team, task)` -- enqueues in `task_queue` (type: `trigger`, correlationId: `trigger:deploy-monitor:<uuid>`)
 4. `TRIGGER_NOTIFY_INSTRUCTION` appended to task content by `task-consumer.ts`
 5. TaskConsumer dequeues -- fresh `handleMessage()` call processes task
 6. LLM includes `{"notify": true/false}` in response
 7. `parseLlmNotifyDecision()` extracts decision, `stripNotifyBlock()` cleans response
-8. If `notify: true` -- response routed to `sourceChannelId` (channel that created the trigger)
+8. If `notify: true` -- response routed to `sourceChannelId` (channel where keyword was detected)
 9. If `notify: false` -- result stored in `task_queue` only (no channel notification)
+
+### Happy Path (schedule trigger)
+
+1. Schedule trigger "daily-report" fires at 9:00 AM (see [[Triggers#Execution Flow]])
+2. Engine checks: trigger is active, not rate-limited, event not deduplicated, overlap policy allows firing
+3. Trigger engine calls `delegateTask(team, task)` -- enqueues in `task_queue` (type: `trigger`, correlationId: `trigger:daily-report:<uuid>`)
+4. `TRIGGER_NOTIFY_INSTRUCTION` appended to task content by `task-consumer.ts`
+5. TaskConsumer dequeues -- fresh `handleMessage()` call processes task
+6. Schedule triggers have no `sourceChannelId` -- results are stored in `task_queue` but not pushed to any channel
+7. If the LLM determines the result warrants attention, it calls `escalate()` to notify the parent team
 
 ### Failure: Dedup Skip
 
@@ -237,11 +247,13 @@ Task fails -- trigger engine increments failure counter (see [[Triggers#Circuit 
 Response has no `{"notify": ...}` block
 - --> Fail-safe: default to `notify: true` (never silently suppress)
 
-### Failure: No sourceChannelId
+### Failure: No sourceChannelId (non-schedule triggers)
 
-Trigger has no `sourceChannelId` (e.g., trigger created without one)
+Keyword or message trigger has no `sourceChannelId` (unexpected — these should always have one)
 - --> Logged as error: `Task notification has no sourceChannelId -- cannot route` (index.ts:241)
 - --> Result stored but no notification sent
+
+Note: Schedule triggers are inherently non-notifying — missing `sourceChannelId` on a schedule trigger is expected, not an error. See [[Triggers#Notification Routing & Policy]].
 
 ### Sequence Diagram
 
@@ -254,9 +266,9 @@ sequenceDiagram
     participant Team as Team Session
     participant Ch as Channel Adapter
 
-    Cron->>Engine: Timer fires "daily-report"
-    Engine->>Engine: Check: active? dedup? rate-limit?
-    alt Dedup/rate-limit/inactive
+    Cron->>Engine: Timer/event fires trigger
+    Engine->>Engine: Check: active? dedup? rate-limit? overlap?
+    alt Dedup/rate-limit/inactive/overlap-skip
         Engine-->>Engine: Skip (no task created)
     else Passes checks
         Engine->>DB: Enqueue task (type:trigger, correlationId)
@@ -266,12 +278,11 @@ sequenceDiagram
         Team->>Team: Process task
         Team-->>TC: Response with {"notify": true/false}
         TC->>TC: parseLlmNotifyDecision()
-        alt notify: true + sourceChannelId present
-            TC->>Ch: Route response to sourceChannelId
-        else notify: false
+        alt keyword/message trigger + notify: true
+            TC->>Ch: Route response to sourceChannelId + topicId
+        else notify: false OR schedule trigger
             TC->>DB: Store result only
-        else No sourceChannelId
-            TC->>DB: Store result, log error
+            Note over Team: Schedule: escalate() if significant
         end
     end
 ```
@@ -804,7 +815,7 @@ sequenceDiagram
 2. Dashboard loads — SPA shell with navigation
 3. System Health Overview displays: uptime, SQLite size, team count, queue backlogs
 4. Operator navigates to Live Org Tree — sees team hierarchy with status and queue depth
-5. Operator checks Task Queue Dashboard — filters by team, sees pending/running/completed
+5. Operator checks Task Queue Dashboard — filters by team, sees pending/running/done/failed/cancelled
 6. Operator browses Log Viewer — searches by level, team, time range
 7. Operator opens Memory Browser — views memories by team/type, supersede chains
 8. Operator opens Trigger Manager — enables a disabled trigger via toggle (only write operation)

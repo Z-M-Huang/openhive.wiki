@@ -89,14 +89,14 @@ Direct function calls. No serialization. No HTTP roundtrip. The AI SDK calls `ex
 
 | Tool | Purpose | Enforcement |
 |------|---------|-------------|
-| `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?)` | Create a new trigger in `pending` state | Validates caller is parent. Stores in SQLite `trigger_configs` table. |
-| `enable_trigger(team, trigger_name)` | Activate a pending or disabled trigger | Validates caller is parent. Sets state to `active`, registers handler. |
-| `disable_trigger(team, trigger_name)` | Deactivate a trigger | Validates caller is parent. Sets state to `disabled`, unregisters handler. |
-| `list_triggers(team)` | List all triggers and their states | Returns trigger name, type, state, failure count. |
-| `test_trigger(team, trigger_name, max_turns?)` | Fire a trigger once for testing | Enqueues task without changing trigger state. Returns `taskId` for tracking. |
-| `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?)` | Update an existing trigger's config, task, or settings | Validates caller is parent. If trigger is active, handlers are re-registered automatically. |
+| `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?, overlap_policy?)` | Create a new trigger in `pending` state | Validates caller is parent. Stores in SQLite `trigger_configs` table. |
+| `enable_trigger(team, trigger_name)` | Activate a pending or disabled trigger | Validates caller is parent. Sets state to `active`, registers handler. Resets `overlap_count` to 0. |
+| `disable_trigger(team, trigger_name)` | Deactivate a trigger | Validates caller is parent. Sets state to `disabled`, unregisters handler. Resets `overlap_count` to 0. |
+| `list_triggers(team)` | List all triggers and their states | Returns trigger name, type, state, failure count, overlap policy, overlap count, active task ID. |
+| `test_trigger(team, trigger_name, max_turns?)` | Fire a trigger once for testing | Enqueues task without changing trigger state. Does not set `active_task_id` (not subject to overlap tracking). Returns `taskId`. |
+| `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?, overlap_policy?)` | Update an existing trigger's config, task, or settings | Validates caller is parent. If trigger is active, handlers are re-registered automatically. |
 
-For trigger engine internals (circuit breaker, failure handling), see [[Triggers#Trigger Management Tools]].
+For trigger engine internals (circuit breaker, overlap policy, failure handling), see [[Triggers]].
 
 ### browser-tools.ts
 
@@ -138,6 +138,70 @@ For the full adoption flow, format conversion, and trust signals, see [[Skill-Re
 | SSRF protection | `validateBrowserUrl(url, allowedDomains)` | Blocks private/reserved IP ranges, validates against domain allowlist. See [[Browser-Proxy#SSRF Protection]]. |
 | Credential scrubbing | `withAudit()` wrapper on all tools | Wraps every tool call with audit logging. Scrubs credential values from logs. |
 | Deny-by-default | `activeTools` filter from `config.yaml` `allowed_tools` | Only tools explicitly listed in the team's `allowed_tools` config are made available to the session. Unlisted tools are not registered. |
+
+## Plugin Tool Guards
+
+Plugin tools (team-local TypeScript tools in `.run/teams/{name}/plugins/`) require additional security guards beyond the standard guardrails.
+
+### Pre-Generation Guards
+
+| Guard | Detection | Enforcement |
+|-------|-----------|-------------|
+| Forbidden pattern detection | AST analysis for shell injection, dynamic code evaluation, unsandboxed network requests | Reject tool creation with `FORBIDDEN_PATTERN` error |
+| Secret scanning | Regex + entropy analysis for hardcoded credentials | Reject tool creation with `SECRET_DETECTED` error |
+| Reserved name collision | Check against built-in tool names | Reject with error: "Tool name '{name}' is reserved" |
+
+### Post-Creation Verification (AC-8)
+
+```typescript
+interface PluginToolVerification {
+  // TypeScript syntax validation
+  typescript: { valid: boolean; errors: string[] };
+
+  // Tool interface validation
+  interface: {
+    hasDescription: boolean;
+    hasParameters: boolean;  // Zod schema
+    hasExecute: boolean;
+  };
+
+  // Security scan results
+  security: {
+    forbiddenPatterns: string[];
+    detectedSecrets: string[];
+    passed: boolean;
+  };
+}
+```
+
+### Runtime Guards
+
+| Guard | Enforcement Point | Error Code |
+|-------|-------------------|------------|
+| Filesystem boundary | `assertInsideBoundary(runDir, path)` in tool `execute()` | `PATH_OUTSIDE_BOUNDARY` |
+| Audit logging | `withAudit()` wrapper on plugin tool calls | N/A (logs all invocations) |
+| Namespace isolation | `loadPluginTools(teamName)` returns only team-local tools | N/A (structural) |
+
+### Error Message Format
+
+All guard violations produce actionable error messages:
+
+```
+SECURITY VIOLATION: {error_code}
+Pattern: {pattern_name}
+Line: {line_number}
+Code: [offending line redacted]
+Suggested fix: {remediation_guidance}
+```
+
+### Audit Logging
+
+Every plugin tool invocation logs:
+- SHA-256 hash of tool code
+- Prompt context (truncated)
+- Timestamp
+- Team/user context
+- Result: success/blocked
 
 ## Communication Flow
 

@@ -79,6 +79,8 @@ Guidelines for creating distinctive UIs...
 
 ```markdown
 # Skill: Frontend Design
+## Required Tools
+- {tool_name} — {Generated from skill scripts or H1 action verb}
 ## Purpose
 Create production-grade frontend interfaces adapted for [user's context]
 ## Steps
@@ -92,7 +94,16 @@ Create production-grade frontend interfaces adapted for [user's context]
 - [Added by LLM based on skill domain]
 ```
 
-The Vercel format is intentionally simple (name, description, and freeform markdown), while OpenHive's format is structured (Purpose, Steps, Inputs, Outputs, Error Handling). The LLM bridges this gap by extracting procedures from the source content and organizing them into OpenHive's structured sections, while also adapting the content to the user's team context, tech stack, and specific requirements.
+The Vercel format is intentionally simple (name, description, and freeform markdown), while OpenHive's format is structured (Required Tools, Purpose, Steps, Inputs, Outputs, Error Handling). The LLM bridges this gap by:
+
+1. **Extracting tool requirements** — Scripts in the Vercel skill become TypeScript `tool()` definitions written to `.run/teams/{name}/plugins/`
+2. **Generating tool names** — From script filenames or H1 action verbs (e.g., "Deploy Service" → `deploy_service`)
+3. **Declaring tool dependencies** — The `## Required Tools` section lists generated tools
+
+**Tool generation from scripts:**
+- Bash scripts → TypeScript tool with Zod schema for parameters
+- No scripts → Tool generated from H1 action verb + first paragraph
+- Multiple scripts → Multiple tools with descriptive suffixes
 
 ---
 
@@ -133,36 +144,91 @@ See [[Organization-Tools#skill-repo-tool.ts]] for tool registration and guardrai
 
 ## Skill Adoption Flow
 
-The full adoption flow from user request to tested skill:
+The full adoption flow from user request to tested skill with plugin tool generation:
+
+### Match Evaluation Decision Tree
+
+```
+search_skill_repository() returns results
+    │
+    ├── No results (< 60%) → AC-2: Create from scratch
+    │
+    ├── One result ≥ 80% → AC-1: Exact match, proceed to tool generation
+    │
+    ├── Multiple results ≥ 80% → AC-4: Present all, require user selection
+    │
+    └── Results 60-79% → AC-3: Partial match
+        │
+        ├── Present with confidence %
+        ├── Offer "create from scratch" option
+        └── User selection determines next path
+```
+
+### Tool Generation Flow
 
 1. **Understand intent** -- The LLM fully grasps what the user needs before searching
 2. **Search** -- The LLM calls `search_skill_repository("API health monitoring")`
-3. **Evaluate** -- Discard results below 60% match. Present remaining to user with install counts, source, and match score
+3. **Evaluate** -- Apply match threshold and present options per decision tree above
 4. **User decides** -- User picks a match, or says "create from scratch"
 5. **Download** -- Tool fetches the full SKILL.md content from the GitHub source
-6. **Tailor** -- LLM reads the Vercel SKILL.md, converts to OpenHive format, adapts to user's specific requirements (endpoints, thresholds, error handling, team context)
-7. **Write** -- LLM writes the adapted skill to `.run/teams/{name}/skills/{skill}.md`
-8. **Pre-assume works** -- Skill is immediately usable
-9. **Test** -- For triggers: `create_trigger` then `test_trigger` then `enable_trigger`. For standalone skills: invoke on a sample task
+6. **Extract scripts** -- Identify bash scripts, code blocks, or H1 action verbs
+7. **Generate tool** -- Create TypeScript `tool()` definition with Zod schema:
+   - From scripts: Extract parameters → generate Zod schema → wrap in tool()
+   - No scripts: Use H1 action verb for tool name → generate from skill intent (AC-5)
+8. **Verify tool** -- TypeScript typecheck + security scan (see [[Organization-Tools#Plugin Tool Guards]])
+9. **Write tool** -- Save to `.run/teams/{name}/plugins/{tool_name}.ts`
+10. **Tailor skill** -- Convert to OpenHive format with `## Required Tools` section
+11. **Write skill** -- Save to `.run/teams/{name}/skills/{skill}.md`
+12. **Test** -- Invoke on a sample task
 
 ```mermaid
 flowchart TD
     A[User requests skill] --> B[Understand intent]
     B --> C[search_skill_repository]
-    C --> D{Results >= 60%?}
-    D -->|Yes| E[Present matches with trust signals]
-    E --> F{User picks match?}
-    F -->|Yes| G[Download SKILL.md]
-    G --> H[Tailor to OpenHive format + user needs]
-    H --> I[Write to skills/]
-    I --> J[Pre-assume works]
-    J --> K[Test]
-    D -->|No| L[Create from scratch]
-    F -->|No, create from scratch| L
-    L --> I
+    C --> D{Match confidence}
+    D -->|≥ 80% single| E[Exact match AC-1]
+    D -->|≥ 80% multiple| F[Present options AC-4]
+    D -->|60-79%| G[Partial match AC-3]
+    D -->|< 60%| H[Create from scratch AC-2]
+    F --> I{User selection}
+    G --> I
+    I -->|Select match| E
+    I -->|Create from scratch| H
+    E --> J[Download SKILL.md]
+    H --> K[Generate tool from team context]
+    J --> L{Has scripts?}
+    L -->|Yes| M[Extract scripts → generate tool]
+    L -->|No| N[Use H1 verb → generate tool AC-5]
+    M --> O[Verify: typecheck + security scan]
+    N --> O
+    K --> O
+    O --> P{Verification passes?}
+    P -->|Yes| Q[Write to plugins/]
+    P -->|No| R[Error with fix guidance]
+    R --> K
+    Q --> S[Write skill with Required Tools]
+    S --> T[Test]
 ```
 
-**No match path:** When no results meet the 60% threshold, the agent creates the skill from scratch per [[Skills#Initial Skill Creation (Bootstrap)]].
+### AC-2: No Match (LLM Creates from Scratch)
+
+When no matching skill exists, the LLM receives team context:
+- Existing tools in `.run/teams/{name}/plugins/`
+- Team naming convention: `{team_name}.{action}`
+- Last 3 skill markdowns
+- Team configuration (`allowed_tools`, etc.)
+
+The generated tool must:
+- Pass TypeScript typecheck
+- Export valid Tool interface: `{description, parameters, execute}`
+- Have Zod schema with at least 1 input field
+
+### AC-5: Scriptless Skill
+
+When a skill has no executable scripts:
+- Tool name extracted from H1 action verb (e.g., "Deploy Service" → `deploy_service`)
+- Tool description from first paragraph
+- Original skill preserved with `## Required Tools` section added
 
 ---
 

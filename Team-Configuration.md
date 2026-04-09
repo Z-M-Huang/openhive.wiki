@@ -13,11 +13,12 @@ description: "Monitors logs and system health"
 # spawn_team writes initial scope_accepts; update_team can add/remove keywords later.
 
 allowed_tools:                     # deny-by-default allowlist
-  - Read
-  - Glob
-  - Grep
-  - Bash
+  - read
+  - glob
+  - grep
+  - bash
   - mcp__loggly-mcp__*             # all tools from loggly MCP server
+  - operations.*                   # this team's namespaced plugin tools (still require active skill)
 
 mcp_servers:
   - loggly-mcp
@@ -29,7 +30,8 @@ maxTurns: 50                       # optional, defaults to 50
 
 **Key constraints:**
 
-- `allowed_tools` defines what the team can use. Enforcement is via the AI SDK's `activeTools` array — only tools matching this list are included. Unlisted tools are invisible to the model. Glob patterns (e.g., `mcp__loggly-mcp__*`) are supported.
+- `allowed_tools` defines what the team can use. Enforcement is via the AI SDK's `activeTools` array — only tools matching this list are included. Unlisted tools are invisible to the model. Matching is case-sensitive against the real tool key: built-ins use lowercase (`read`, `bash`), MCP tools use their `mcp__server__tool` names, and plugin tools use namespaced keys such as `operations.deploy_service` or `operations.*`. Bare plugin names like `deploy_service` do not match. Glob patterns (e.g., `mcp__loggly-mcp__*`) are supported.
+- Plugin tool exposure is the intersection of `allowed_tools` and the active skill's `## Required Tools`. A namespaced allowlist entry alone does not load a plugin unless a skill activates it.
 - `provider_profile` selects from centrally approved profiles. Teams cannot specify raw API URLs or keys.
 - Scope keywords are stored in the SQLite `scope_keywords` table and serve dual purpose: **routing hints** for `list_teams` AND **learning domain signal** for autonomous learning. Parent agents call `list_teams` to see each child's keywords, description, and status, then make routing decisions based on the full context. The learning system derives its search topics from these same keywords.
 
@@ -46,10 +48,23 @@ Each team's full directory is scaffolded under `.run/teams/{name}/` when spawned
 ├── team-rules/        # Rules that apply only to this team (like CLAUDE.md)
 │   └── team-context.md  # Permanent team context from spawn (who you are, what you do)
 ├── skills/            # HOW to do things — step-by-step procedure files
+├── plugins/           # Team-local plugin tools — TypeScript tool() definitions
+│   └── {tool_name}.ts # Namespaced as {team_name}.{tool_name}
 └── subagents/         # WHO does things — personality and skill references
 ```
 
 The team directory itself is the agent's `cwd`. `additionalDirectories` is empty (`[]`) — the team operates entirely within its own directory tree. The exact workspace path (e.g., `/app/.run/teams/operations/`) is injected into the system prompt so agents know their absolute working directory.
+
+## Plugin Tool State
+
+Plugin tool source and plugin tool lifecycle state are stored separately so deprecation and verification survive restarts:
+
+| Artifact | Location | Purpose |
+|---|---|---|
+| Source code | `.run/teams/{name}/plugins/{tool_name}.ts` | TypeScript `tool()` implementation imported at runtime |
+| Metadata | `.run/openhive.db` `plugin_tools` table | Persistent lifecycle state (`active`, `deprecated`, `failed_verification`), verification summary, timestamps, source path/hash |
+
+The session loader consults the `plugin_tools` row before importing the file. Deprecating a tool updates the SQLite row to `deprecated` but leaves the file on disk for audit and rollback. Removing a tool deletes the file and archives its metadata row (status set to `removed`, row preserved for audit trail).
 
 ---
 

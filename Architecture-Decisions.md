@@ -141,9 +141,11 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Decision:** Each team has a priority admission-order queue managed by the Org MCP in SQLite. Tasks are ordered by priority level, then FIFO within the same priority. Once a task starts executing, it runs to completion — no preemption. Only _pending_ tasks can be reordered. Queue depth and current task are visible via `get_status`.
 
+**Carve-out (ADR-34):** The trigger engine may abort a trigger's own stale session when the overlap policy requires replacement. This is not cross-task preemption — it is the engine reclaiming a stuck resource of the same trigger. The no-preemption guarantee for cross-task priority ordering is unaffected. See [[Triggers#Cancellation Mechanism]].
+
 **Consequences:**
 - High-priority tasks jump the queue, but never interrupt a running task. Callers must account for this.
-- No rollback logic needed. Task state machine is simple: pending → running → done/failed.
+- No rollback logic needed. Task state machine is simple: pending → running → done/failed/cancelled (cancelled added by ADR-34 for overlap policy).
 - A long-running low-priority task blocks all queued tasks until it finishes. This is a known trade-off.
 - Queue state persists in SQLite. On restart, pending tasks are re-queued.
 
@@ -910,3 +912,46 @@ Source: https://docs.loggly.com/..., https://community.loggly.com/..., https://s
 - Non-notifying default aligns with schedule trigger semantics (no source channel)
 - Journal loss is non-fatal (treated as first run; existing memories prevent re-storing duplicates)
 - The three-store model (vault/memory/files) needs explicit documentation to prevent inconsistent team behavior
+
+---
+
+### ADR-34: Trigger Instance Overlap Policy (Skip-Then-Replace)
+
+**Status:** Accepted
+
+**Context:** Under the one-session-per-team model (ADR-9), a trigger can fire while a previous task from the same trigger is still pending or running — for example, a nightly cron task that takes longer than 24 hours, or a keyword trigger that matches twice before the first task starts. Without overlap detection, the engine unconditionally enqueues a new task via `delegateTask`, leading to duplicate work and resource waste. Existing deduplication (event IDs with TTLs) prevents the same event from firing twice, but does not prevent a new firing while a previous instance is still in the pipeline. Always-skip would miss real work if the old instance is stuck. Always-replace would discard partial work from the old instance prematurely.
+
+**Decision:** The trigger engine applies a graduated overlap policy when a trigger fires while its previous instance is still active (pending or running). The default policy is `skip-then-replace`:
+
+1. **First overlap** — skip this firing, alert the user. The old instance continues.
+2. **Second consecutive overlap** — cancel the old instance (mark task as `cancelled`), start a new instance, alert the user.
+
+This is configurable per trigger via the `overlap_policy` field in `trigger_configs`:
+
+| Policy | Behavior |
+|--------|----------|
+| `skip-then-replace` | Default. First overlap skips + alerts. Second consecutive overlap cancels old + starts new + alerts. |
+| `always-skip` | Every overlap is skipped. Old instance always runs to completion. |
+| `always-replace` | Every overlap immediately cancels old + starts new. |
+| `allow` | No overlap detection. `active_task_id` is not tracked (stays NULL). Pre-ADR-34 behavior. |
+
+Three new columns in `trigger_configs`:
+- `overlap_policy` (TEXT, default `'skip-then-replace'`) — the policy
+- `overlap_count` (INTEGER, default 0) — consecutive overlap counter
+- `active_task_id` (INTEGER, nullable) — soft reference to the current task (pending or running) in `task_queue`. Not used under the `allow` policy.
+
+The overlap check runs after deduplication and rate limiting but before `delegateTask`. Non-replacement paths (skip, normal fire) execute within a single SQLite transaction. Replacement is a multi-step sequence with defined failure ordering. A skipped overlap consumes the firing event — it is not replayed later.
+
+**Cancellation mechanism.** When replacement occurs, the engine: (1) marks the old task as `cancelled` in `task_queue`, (2) calls `session.abort()` to terminate the AI SDK session (in-memory, not transactional), (3) enqueues the replacement task. Steps 1 and 3 are SQLite transactions; step 2 is a best-effort in-memory abort. Failure ordering is defined: if abort fails, the DB state is already correct and cleanup happens on idle timeout or restart. A stale-outcome guard coerces any late `done`/`failed` from the old session to `cancelled`, preventing status overwrites and circuit breaker corruption. See [[Triggers#Cancellation Mechanism]] for the full sequence.
+
+A new terminal task status `cancelled` is introduced (`pending → running → done | failed | cancelled`). This is distinct from `failed` because cancellation is not a failure of the trigger's logic — it must not increment the circuit breaker's `consecutive_failures` counter. `cancelled` tasks are not reset to `pending` on restart (they are terminal).
+
+**Relation to ADR-9 (no preemption):** ADR-9 prohibits priority-based preemption of different tasks in the queue. Overlap cancellation is a narrow carve-out: the trigger engine may abort its own trigger's stale session when the overlap policy requires replacement. This is not one task preempting another — it is the engine reclaiming a stuck resource of the same trigger. ADR-9's no-preemption guarantee for cross-task priority ordering remains intact. A corresponding carve-out is noted in ADR-9.
+
+**Consequences:**
+- Default `skip-then-replace` balances patience (first overlap waits) with pragmatism (second overlap replaces). Operators can tune per trigger.
+- `cancelled` task status prevents overlap policy from corrupting the circuit breaker's failure tracking.
+- `overlap_count` is reset on trigger disable/re-enable (no stale skip count carries over). `active_task_id` is **not** cleared on disable — a running task completes normally, and the stale reference check handles it at next fire. Both are reset on restart (consistent with ADR-10: disposable sessions).
+- The `allow` policy preserves pre-ADR-34 behavior. Under `allow`, `active_task_id` is never set, so no single-slot tracking limitation applies. Switching from `allow` to a tracking policy takes effect on the next firing — no migration of existing state is needed since there is none.
+- Stale `active_task_id` references (task in terminal state but reference not yet cleared) are handled defensively — the engine verifies the task is still active (`pending` or `running`) before applying the overlap policy. Only terminal states (`done`, `failed`, `cancelled`) are treated as stale.
+- `test_trigger` does not participate in overlap tracking — it neither sets `active_task_id` nor triggers overlap detection.

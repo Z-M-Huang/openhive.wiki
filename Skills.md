@@ -13,7 +13,7 @@ Skills are modular, reusable procedures. They define HOW to perform specific tas
 | Defines | WHO -- identity, personality, perspective | HOW -- step-by-step procedure |
 | Contains | Role description, skill references, behavioral traits | Ordered steps, tool usage patterns, decision criteria |
 | Reusability | One file per agent | One skill usable by many agents |
-| Loaded by | Converted to AI SDK `tool()` definition at session creation | Loaded into the system prompt at session start via `skill-loader.ts` |
+| Loaded by | Converted to AI SDK `tool()` definition at session creation | Discovered from disk continuously; the activated skill's markdown is loaded into the system prompt on demand |
 
 ## Skill File Layout
 
@@ -37,6 +37,8 @@ Each skill `.md` file follows this structure:
 
 ```markdown
 # Skill: {name}
+## Required Tools
+- {tool_name} — {brief description of what this tool provides}
 ## Purpose
 {When to use this skill}
 ## Steps
@@ -51,7 +53,39 @@ Each skill `.md` file follows this structure:
 - If {condition}: {what to do}
 ```
 
-Skill content is loaded into the team's `systemPrompt` at session creation (via `skill-loader.ts`). The loader reads all `*.md` files from `.run/teams/{name}/skills/` and appends them after the rule cascade.
+The `## Required Tools` section declares which plugin tools a skill needs. Only tools listed here are candidates for loading into the session's `activeTools`.
+
+Final exposure is the intersection of:
+- The skill's `## Required Tools` entries
+- The team's `allowed_tools` rules, matched against the namespaced runtime key `{team_name}.{tool_name}`
+
+Generic tasks (no active skill) still receive the normal non-plugin tool set permitted by `allowed_tools`; they simply omit plugin tools.
+
+**Ad-hoc skill and tool loading:**
+- Skills are loaded ad-hoc; inactive skills stay on disk and are not appended to the prompt
+- When a skill is activated, its `## Required Tools` section drives plugin tool loading
+- Plugin source files exist on disk regardless of skill references; lifecycle state and verification results persist separately in the SQLite `plugin_tools` table
+- Deprecated or failed-verification tools remain on disk but are excluded from `activeTools`
+
+**Tool declaration format:**
+```markdown
+## Required Tools
+- deploy_service — Deploys services to production environment
+- analyze_logs — Parses and analyzes application logs
+```
+
+Each line specifies:
+- `{tool_name}` — matches a TypeScript file at `.run/teams/{name}/plugins/{tool_name}.ts` and a SQLite `plugin_tools` row keyed by `(team_name, tool_name)`
+- `{description}` — brief explanation of what the tool provides
+
+**Load behavior:**
+- Skills without `## Required Tools` use built-in tools only
+- Tools are loaded lazily when a skill is activated
+- Tool names are namespaced: `{team_name}.{tool_name}`
+- `allowed_tools` must allow the namespaced runtime key (`engineering.deploy_service` or `engineering.*`); bare `deploy_service` does not match
+- Plugin files persist on disk; they're excluded from `activeTools` if no active skill declares them, if the allowlist does not match, or if the persisted metadata marks them deprecated/failed
+
+Skill files remain in `.run/teams/{name}/skills/`. When a skill is activated, the loader appends that skill's markdown after the rule cascade; inactive skills are not injected into the prompt.
 
 ## Example Skill: Deploy
 
@@ -163,7 +197,24 @@ Skills evolve independently from agent definitions. Changing a skill's steps doe
 - New agents can be created by combining existing skills
 - Skills can be versioned and reviewed through the same governance process as other rules
 
-## Skill Repository
+## Skill Import Flow
+
+When importing skills from skills.sh, the system follows a match-based decision flow:
+
+### Match Scenarios
+
+| Confidence | Scenario | Action |
+|------------|----------|--------|
+| ≥ 80% single | Exact match | Proceed to tool generation (AC-1) |
+| ≥ 80% multiple | Multiple exact matches | Present all, require user selection (AC-4) |
+| 60-79% | Partial match | Present with confidence %, offer "create from scratch" (AC-3) |
+| < 60% | No match | Create from scratch using team context (AC-2) |
+
+### Tool Generation
+
+Imported skills generate TypeScript plugin tools from their scripts (or from the H1 action verb for scriptless skills). Generated tools are verified, written to `plugins/`, and declared in the skill's `## Required Tools` section.
+
+For the complete tool generation flow, match decision tree, and scriptless skill handling, see [[Skill-Repository#Skill Adoption Flow]].
 
 When creating skills, agents first search the Vercel skills ecosystem (skills.sh) for existing matches. Skills scoring ≥60% similarity to the desired capability are downloaded in Vercel SKILL.md format, then tailored by the LLM to OpenHive's skill format (Purpose, Steps, Inputs, Outputs, Error Handling) and the user's specific needs. The adapted skill is written to `skills/` like any locally created skill.
 

@@ -130,6 +130,44 @@ Each node can:
 
 Depth is unlimited. A one-layer deployment (main + workers) and a five-layer deployment use the same code paths.
 
+### Session Lifecycle
+
+Each session initialization follows a fixed order to assemble the AI SDK context:
+
+**Tool Assembly Order:**
+
+1. **Built-in tools** — Read, Write, Edit, Glob, Grep, Bash (always loaded)
+2. **Org tools** — spawn_team, delegate_task, escalate, etc. (if allowed by `allowed_tools`)
+3. **Trigger tools** — create_trigger, enable_trigger, etc. (if allowed)
+4. **Browser tools** — browser_navigate, browser_screenshot, etc. (if allowed + Playwright available)
+5. **Vault tools** — vault_set, vault_get, vault_list, vault_delete (if allowed)
+6. **Plugin tools** — Loaded from `.run/teams/{name}/plugins/` only if active skill declares them in `## Required Tools`
+
+**Plugin tool loading flow:**
+
+```mermaid
+flowchart TD
+    A[Session creation] --> B[Load built-in tools]
+    B --> C[Load org/trigger/vault tools per allowed_tools]
+    C --> D{Active skill exists?}
+    D -->|No| E[Generic task: no plugin tools]
+    D -->|Yes| F[Parse skill's Required Tools section]
+    F --> G["Load declared plugins from .run/teams/{name}/plugins/"]
+    G --> H[Verify each tool: typecheck + security scan]
+    H --> I{All pass?}
+    I -->|Yes| J["Namespace tools: {team}.{tool_name}"]
+    I -->|No| K[Reject with error guidance]
+    J --> L[Merge into activeTools]
+    E --> M[activeTools = built-ins + org tools only]
+    L --> N[activeTools includes plugin tools]
+```
+
+**Namespace isolation (AC-9):**
+
+- Plugin tools are namespaced: `{team_name}.{tool_name}`
+- `loadPluginTools(teamName, requiredTools, allowedTools)` returns only tools from that team's plugin directory
+- Cross-team tool shadowing is impossible
+
 ---
 
 ## Data Layout
@@ -212,15 +250,33 @@ These rules are bundled at image build time. They cannot be changed without rebu
 | `/app/system-rules/` | Image build | Core ethics and capability rules; immutable at runtime |
 | `/data/config/` | Admin | Provider profiles and channel config; mounted read-only |
 | `/data/rules/` | Admin | Org-level rules seeded by admin; not writable by agents |
-| `.run/openhive.db` | Runtime | SQLite: task queues, org tree, routing keywords, trigger dedup, trigger configs, channel interactions (24h retention, descendant-aware history for prompt injection), sender_trust, trust_audit_log |
+| `.run/openhive.db` | Runtime | SQLite: task queues, org tree, routing keywords, trigger dedup, trigger configs, channel interactions (24h retention, descendant-aware history for prompt injection), sender_trust, trust_audit_log, plugin_tools |
 | `.run/teams/{name}/` | Team (cwd) | Team directory and working directory; contains config, rules, skills, memory; tool guards enforce boundaries |
 | `.run/teams/{name}/org-rules/` | Team + descendants | Rules that cascade to this team's sub-teams |
 | `.run/teams/{name}/team-rules/` | Team only | Rules for this team; do not cascade |
 | `.run/teams/{name}/subagents/` | Team | Agent identity definitions (WHO) |
 | `.run/teams/{name}/skills/` | Team | Reusable procedure definitions (HOW) |
+| `.run/teams/{name}/plugins/` | Team | Team-local plugin tools (TypeScript tool() definitions) |
 | `.run/openhive.db` (memories table) | Team | Persistent memory entries in SQLite; per-team isolation via data access layer. See [[Memory-System]]. |
 | `.run/shared/` | Any team (opt-in) | Explicitly shared cross-team data |
 | `.run/backups/` | Runtime | Automated backup snapshots |
+
+### Plugin Tools Table Schema
+
+```sql
+CREATE TABLE plugin_tools (
+  team_name     TEXT    NOT NULL,
+  tool_name     TEXT    NOT NULL,
+  status        TEXT    NOT NULL DEFAULT 'active',  -- active | deprecated | failed_verification | removed
+  source_path   TEXT    NOT NULL,                   -- .run/teams/{name}/plugins/{tool_name}.ts
+  source_hash   TEXT    NOT NULL,                   -- SHA-256 of source file at last verification
+  verification  TEXT    NOT NULL DEFAULT '{}',      -- JSON: {typescript, interface, security} results
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  verified_at   TEXT,                               -- last successful verification timestamp
+  PRIMARY KEY (team_name, tool_name)
+);
+```
 
 ---
 
@@ -293,7 +349,8 @@ src/
 │       ├── browser-proxy.ts       # BrowserRelay: manages @playwright/mcp lifecycle via stdio
 │       ├── url-validator.ts       # SSRF protection + domain allowlist validation
 │       ├── guards.ts              # Shared guard functions (assertCallerIsParent, assertBrowserEnabled)
-│       └── active-tools.ts        # Extracted resolveActiveTools() utility
+│       ├── active-tools.ts        # Extracted resolveActiveTools() utility
+│       └── plugin-loader.ts       # Loads team-local plugins from .run/teams/{name}/plugins/
 ├── handlers/
 │   └── tools/                     # Handler logic (preserved): spawn-team, delegate-task,
 │       │                          # query-team, shutdown-team, create-trigger,
