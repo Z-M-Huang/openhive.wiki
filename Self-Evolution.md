@@ -237,7 +237,7 @@ The journal enables continuity across sessions. When a new learning cycle starts
 
 ### Parent-Only Trigger Management
 
-Bootstrap creates a disabled `learning-cycle` trigger for every team. Teams cannot create, enable, disable, or modify their own learning triggers. All trigger management flows through the parent:
+Bootstrap creates an **active** `learning-cycle` trigger for every team, with readiness gates checked at runtime (see [[Architecture-Decisions#ADR-35]]). Teams cannot create, enable, disable, or modify their own learning triggers. All trigger management flows through the parent:
 
 - `enable_trigger(team, "learning-cycle")` — activates the nightly learning cycle
 - `disable_trigger(team, "learning-cycle")` — stops future firings (current session completes)
@@ -262,3 +262,33 @@ When the learning-cycle trigger fires, the skill checks that all 6 tools in the 
 6. `memory_list`
 
 If any tool is missing, the skill logs a warning naming the missing tool(s) and exits without error. The trigger remains enabled — tools may be added to the team later, and the next nightly firing will re-check. This runtime gate means triggers can be created at bootstrap regardless of whether the team has the required tools yet.
+
+---
+
+## Self-Reflection
+
+Self-reflection is a scheduled introspective mechanism. Where learning looks outward (external knowledge), reflection looks inward: a team reviews its own task outcomes to identify and fix systematic inefficiencies. See [[Architecture-Decisions#ADR-37]].
+
+### 6-Phase Reflection Cycle
+
+```
+1. JOURNAL READ      Load reflection journal from vault
+                       |
+2. EVIDENCE GATHER   Query completed tasks for outcome patterns
+                       |
+3. DIAGNOSE          Identify single highest-impact issue
+                       |
+4. PROPOSE           Draft ONE skill/rule change (before/after)
+                       |
+5. APPLY             Apply via evolution flow (governance enforced)
+                       |
+6. JOURNAL UPDATE    Record diagnosis, proposal, outcome, next focus
+```
+
+**One change per cycle.** At most one modification per session. Changes target accuracy or efficiency only. Cooldown: after applying a change, no further reflection-originated changes until the next cycle.
+
+**Duration budget:** Max 15 minutes. Duration checkpoint matches learning — in-progress ops complete, then skip to JOURNAL UPDATE.
+
+### Required Tools
+
+vault_get, vault_set (journal), memory_save, memory_search, memory_list (context), list_completed_tasks (evidence). If any tool missing: log warning, exit. Trigger remains active per ADR-35 gate pattern. See [[Triggers#Reflection Trigger]].

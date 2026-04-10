@@ -223,7 +223,7 @@ The JSON block is **extracted and stripped** from the stored result text, so cha
 
 ### Learning Trigger
 
-A learning trigger drives the autonomous learning cycle for a team. Bootstrap creates a **disabled** learning trigger for every team (including the main team).
+A learning trigger drives the autonomous learning cycle for a team. Bootstrap creates an **active** learning trigger with readiness gates for every team (including the main team). See [[Architecture-Decisions#ADR-35]].
 
 ```
 create_trigger(team, "learning-cycle", "schedule",
@@ -231,6 +231,16 @@ create_trigger(team, "learning-cycle", "schedule",
   "Execute the learning-cycle skill",
   "learning-cycle")
 ```
+
+#### Runtime Readiness Gates
+
+Before executing, the learning-cycle skill checks readiness gates (see [[Architecture-Decisions#ADR-35]]):
+
+1. **Tool bundle present** -- all 6 required tools (`web_fetch`, `vault_set`, `vault_get`, `memory_save`, `memory_search`, `memory_list`) in the team's `allowed_tools`
+2. **Team bootstrapped** -- `bootstrapped=1` in the org tree (team initialization done)
+3. **Scope keywords present** -- at least one `scope_keywords` entry exists for topic derivation
+
+If any gate fails, the skill logs a warning and exits without error. The trigger remains active — gates are re-checked on the next firing.
 
 This creates a nightly trigger (every day at 2am base time) with per-team jitter. The jitter is a 0–30 minute offset derived deterministically from a hash of the team name, so each team fires at a stable but slightly different time. This prevents all teams from firing simultaneously and creating a burst of web requests.
 
@@ -244,3 +254,38 @@ If the team determines it needs a schedule change or different focus areas, it u
 **Non-notifying by default.** Schedule triggers have no `sourceChannelId`, so learning cycle results are not pushed to any channel. Results are stored in the task queue and the vault journal. This prevents routine learning activity from generating noise in communication channels.
 
 **Escalation for significant findings.** When the learning cycle discovers something that warrants attention (a critical update to a dependency, a security advisory, a significant change in the team's domain), the agent calls `escalate()` to notify its parent. The parent then decides whether to propagate the finding further or take action. Routine findings are stored silently — only significant discoveries trigger escalation.
+
+### Reflection Trigger
+
+A reflection trigger drives the self-reflection cycle for a team. Bootstrap creates an **active** reflection trigger for every team. See [[Architecture-Decisions#ADR-37]].
+
+```
+create_trigger(team, "reflection-cycle", "schedule",
+  { cron: "0 3 * * *", jitter_minutes: hash(team_name) % 31 },
+  "Execute the reflection-cycle skill",
+  "reflection-cycle")
+```
+
+This creates a nightly trigger (every day at 3 AM base time) with per-team jitter, one hour after the learning trigger. Readiness gates apply identically to the learning trigger (tool bundle + `bootstrapped=1`). The reflection skill requires: `vault_get`, `vault_set`, `memory_save`, `memory_search`, `memory_list`, `list_completed_tasks`. **Max duration: 15 minutes.** See [[Self-Evolution#Self-Reflection]].
+
+### Dead-Letter Detection Trigger
+
+A dead-letter detection trigger runs on the main team only. It scans the `task_queue` for stalled tasks. See [[Architecture-Decisions#ADR-36]].
+
+```
+create_trigger("main", "dead-letter-scan", "schedule",
+  { cron: "*/10 * * * *" },
+  "Scan task_queue for stalled tasks",
+  "dead-letter-scan")
+```
+
+This fires every 10 minutes on the main team. No jitter — only one instance exists. The scan checks:
+
+- `pending` tasks older than 1 hour → warning-level alert
+- `pending` or `running` tasks older than 24 hours → error-level alert + escalation through hierarchy
+
+Results are logged; alerts route to the originating channel when available, otherwise escalated. See [[Durability-Recovery#Dead-Letter Detection]].
+
+### Timezone Handling
+
+All cron expressions use the server's local timezone. The default is `America/New_York`. To change the timezone, set the `TZ` environment variable before starting the container. Trigger jitter offsets are added on top of the timezone-adjusted cron time. See [[Architecture-Decisions#ADR-18]].

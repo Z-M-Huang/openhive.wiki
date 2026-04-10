@@ -421,5 +421,5 @@ Guards are implemented as inline wrappers inside each tool's `execute()` functio
 | Conversation threading | Topic-based parallel sessions (ADR-27) | Server-side classification, per-topic `streamText()`, WebSocket multiplexing. See [[Conversation-Threading]]. |
 | Inbound trust model | TrustGate with per-sender policy (ADR-30) | All inbound messages gated by sender trust level before classification. Policy in channels.yaml, state in SQLite. Append-only audit log. |
 | Admin dashboard | Read-only operational views (ADR-31) | Static + API dashboard for admins. Queries SQLite directly. No write path, no authentication bypass. |
-| Autonomous learning | Scope-based discovery with session corroboration (ADR-33) | Learning topics derived from scope_keywords. Trigger-only control (nightly, disabled by default). Cross-domain corroboration replaces static trust tiers. See [[Self-Evolution]]. |
+| Autonomous learning | Scope-based discovery with session corroboration (ADR-33, ADR-35) | Learning topics derived from scope_keywords. Trigger-only control (nightly, active with readiness gates per ADR-35). Cross-domain corroboration replaces static trust tiers. See [[Self-Evolution]]. |
 | Team data storage | SQLite team_vault with write-access separation | Single credential store, preserves read-only secret invariant, enables generic team state |

@@ -265,7 +265,7 @@ Is this a file artifact (generated code, reports, exports)?
 
 Learning is controlled entirely through triggers — there is no `autonomous_learning` config section in config.yaml.
 
-**Bootstrap creates a disabled learning trigger for every team**, including the main team. The trigger is a schedule trigger named `learning-cycle` with a nightly cron (`0 2 * * *`) and per-team jitter (0–30 minute offset, deterministic from a hash of the team name, preventing burst when many teams exist). Re-bootstrap does not duplicate the trigger if it already exists.
+**Bootstrap creates an active learning trigger for every team** (readiness gates per [[Architecture-Decisions#ADR-35]]), including the main team. The trigger is a schedule trigger named `learning-cycle` with a nightly cron (`0 2 * * *`) and per-team jitter (0–30 minute offset, deterministic from a hash of the team name, preventing burst when many teams exist). Re-bootstrap does not duplicate the trigger if it already exists.
 
 **Parents enable or disable learning** by calling `enable_trigger(team, "learning-cycle")` or `disable_trigger(team, "learning-cycle")`. There is no `learning_enabled` column on the org tree — the trigger's active/disabled state is the single source of truth. Disabling while a learning session is in progress allows the current session to complete; the next scheduled firing does not occur.
 
@@ -278,3 +278,7 @@ Learning is controlled entirely through triggers — there is no `autonomous_lea
 | `max_duration_minutes` | 30 | Session duration budget; checked before each topic iteration and URL fetch |
 
 Learning topics are derived from the team's `scope_keywords` — changes to scope keywords automatically affect the next learning cycle without any config update.
+
+**Readiness gates.** Trigger execution is gated at runtime. A team must have `bootstrapped=1`, at least one `scope_keywords` entry, and all required tools in its `allowed_tools` before a learning or reflection trigger will execute. If any gate fails, the trigger fires but the skill exits with a warning. This allows triggers to be created at bootstrap time before the team is fully provisioned. See [[Architecture-Decisions#ADR-35]].
+
+**Timezone.** All schedule triggers (learning, reflection, dead-letter) use the server's local timezone, defaulting to `America/New_York`. Set the `TZ` environment variable to change. Jitter offsets are applied on top of the timezone-adjusted cron time. See [[Architecture-Decisions#ADR-18]].

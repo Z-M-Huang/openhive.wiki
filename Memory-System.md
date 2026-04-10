@@ -165,6 +165,16 @@ These entries are typically stored as `lesson` or `reference` type and follow no
 
 > For the full decision framework on when to use memory, vault, or the filesystem, see [[Team-Configuration#Data Store Decision Tree]].
 
+### Vault vs Memory Anti-Patterns
+
+| Anti-Pattern | Problem | Correct Approach |
+|---|---|---|
+| Storing operational counters or caches in memory | Pollutes semantic search; injected into prompts unnecessarily; creates version bloat (e.g., 251 versions of a `reported_posts` key) | Use vault (`is_secret=0`) for counters, progress state, and operational caches |
+| Using vault for knowledge that should be searchable | Knowledge invisible to hybrid search; agent cannot discover it via `memory_search` | Use memory (`lesson`/`reference`) for searchable knowledge |
+| Storing large JSON blobs in memory content | Degrades FTS5 ranking; wastes prompt token budget | Store structured data in vault; store a summary in memory with a vault key reference |
+
+Self-reflection cycles (see [[Self-Evolution#Self-Reflection]]) should detect operational-cache-in-memory anti-patterns and propose migration to vault.
+
 ---
 
 ## Supersede Mechanism

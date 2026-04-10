@@ -224,7 +224,22 @@ Monitor autonomous learning cycle progression.
 - Exhausted topics visually flagged (dimmed row, "exhausted" badge when `consecutive_no_findings >= 3`)
 - Deprioritized sources: count displayed in summary panel; expandable list showing URL, reason, and `since` timestamp
 - Sources visited expandable per topic: URL, `last_fetched`, `yielded_finding` status
+- Per-team readiness gate status: displays whether each gate (tool bundle, `bootstrapped=1`, `scope_keywords`) is satisfied or blocking. See [[Architecture-Decisions#ADR-35]]
 - Click-through to full journal via `/api/v1/learning/:team/journal`
+
+#### Reflection Status
+
+- Trigger state per team: **active** or **disabled**
+- Last reflection run: timestamp, diagnosis summary, outcome (change applied / skipped)
+- Reflection journal viewer: click-through to vault journal via `/api/v1/vault/:team/reflection:journal`
+- See [[Architecture-Decisions#ADR-37]]
+
+#### Dead-Letter Monitor
+
+- Pending task counts exceeding thresholds (>1 hr warning, >24 hr error)
+- Stalled task table: task ID, team, age, severity, last status change
+- Escalation history: recent dead-letter alerts with resolution status
+- See [[Architecture-Decisions#ADR-36]]
 
 ### 10. Plugin Tools Manager
 

@@ -300,10 +300,9 @@ sequenceDiagram
 4. Task enqueued for parent (type: `escalation`, priority: high)
 5. Parent session processes escalation, takes action (e.g., delegates to DB team)
 
-### Failure: Root Team Escalates
+### Root Team Escalation
 
-`escalate` called by main (root) team -- error per escalate.ts:51
-- --> Root has no parent; should message user directly via channel adapter
+`escalate` called by main (root) team -- valid per escalate.ts:51. Root escalations are delivered to the user directly via the originating channel adapter, since the root team has no parent. This is the expected path for governance alerts (dead-letter detection, reflection findings) that originate on the main team.
 
 ### Sequence Diagram
 
@@ -900,26 +899,29 @@ sequenceDiagram
 
 ## 16. Autonomous Learning Cycle
 
+Bootstrap creates an **active** `learning-cycle` trigger for every team with readiness gates checked at runtime (see [[Architecture-Decisions#ADR-35]]). The trigger fires nightly; if readiness gates fail, the skill exits with a warning and retries on the next firing.
+
 ### Happy Path (3-Session Progression)
 
 **Session 1 -- Initial Discovery via Scope Keywords**
 
 1. Schedule trigger fires `learning-cycle` skill for the operations team (see [[Triggers#Execution Flow]])
-2. **TOOL CHECK:** Skill verifies the 6-tool bundle is available (`web_fetch`, `vault_set`, `vault_get`, `memory_save`, `memory_search`, `memory_list`). All present -- proceed
-3. **JOURNAL READ:** `vault_get("learning:journal")` returns empty (first run) -- initialize empty journal
-4. **SCOPE-DERIVED TOPICS:** Read `scope_keywords` from SQLite (`scope_keywords` table via `list_teams` internal query). Team scope includes `["monitoring", "loggly", "incident-response"]`. Derive search topics from scope keywords: "Loggly monitoring best practices", "incident response automation patterns"
-5. **BASELINE CHECK:** `memory_list(type: "lesson")` and `memory_search` per topic -- no existing lessons found
-6. **WEB DISCOVERY:** For topic "Loggly monitoring best practices":
+2. **READINESS GATES:** Skill checks `bootstrapped=1`, `scope_keywords` present, and required tool bundle. All gates pass -- proceed
+3. **TOOL CHECK:** Skill verifies the 6-tool bundle is available (`web_fetch`, `vault_set`, `vault_get`, `memory_save`, `memory_search`, `memory_list`). All present -- proceed
+4. **JOURNAL READ:** `vault_get("learning:journal")` returns empty (first run) -- initialize empty journal
+5. **SCOPE-DERIVED TOPICS:** Read `scope_keywords` from SQLite (`scope_keywords` table via `list_teams` internal query). Team scope includes `["monitoring", "loggly", "incident-response"]`. Derive search topics from scope keywords: "Loggly monitoring best practices", "incident response automation patterns"
+6. **BASELINE CHECK:** `memory_list(type: "lesson")` and `memory_search` per topic -- no existing lessons found
+7. **WEB DISCOVERY:** For topic "Loggly monitoring best practices":
    - `web_fetch("https://docs.loggly.com/docs/pattern-detection")` -- fetched
    - Browser tools search for "Loggly monitoring best practices 2026" -- discovers results from `community.loggly.com`, `blog.example.com/loggly-tips`, and `dev.to/loggly-patterns`
    - `memory_search("Loggly pattern detection")` -- no existing overlap
-7. **CROSS-DOMAIN CORROBORATION:**
+8. **CROSS-DOMAIN CORROBORATION:**
    - Finding "Loggly Pattern Detection groups similar log entries": corroborated by 3 independent root domains (`docs.loggly.com`, `community.loggly.com`, `dev.to`) -- confidence: **high**
    - Finding "Custom parsing rules improve detection by 40%": single source (`blog.example.com`) only -- confidence: **low**
-8. **STORAGE:**
+9. **STORAGE:**
    - High-confidence finding (3 corroborating domains): `memory_save(key: "learn:loggly-monitoring:a1b2c3", content: "[confidence: high | corroborated: 3 | domains: docs.loggly.com, community.loggly.com, dev.to | verified: 2026-04-07] Loggly Pattern Detection groups similar log entries...", type: "lesson")`
    - Low-confidence finding (1 source): `memory_save(key: "learn:loggly-monitoring:d4e5f6", content: "[confidence: low | corroborated: 1 | domains: blog.example.com | verified: 2026-04-07] Custom parsing rules improve detection by 40%...", type: "reference")` -- reference type, not auto-injected into prompts
-9. **JOURNAL UPDATE:** `vault_set("learning:journal", ...)` -- creates journal with `sessions_completed: 1`, topic_coverage for "Loggly monitoring best practices" (`searches_completed: 1`, `findings_stored: 2`, `sources_visited` with 4 URLs and their root domains)
+10. **JOURNAL UPDATE:** `vault_set("learning:journal", ...)` -- creates journal with `sessions_completed: 1`, topic_coverage for "Loggly monitoring best practices" (`searches_completed: 1`, `findings_stored: 2`, `sources_visited` with 4 URLs and their root domains)
 
 **Session 2 -- Topic Discovery + Source Contradiction**
 
@@ -1056,3 +1058,62 @@ sequenceDiagram
 - [[Request-Processing]] -- Request processing pipeline
 - [[Channel-Adapters]] -- Channel adapter configuration and trust policies
 - [[Admin-Dashboard]] -- Dashboard panels, API, and deployment
+- [[Architecture-Decisions#ADR-35]] -- Readiness gates for trigger execution
+- [[Architecture-Decisions#ADR-36]] -- Dead-letter detection architecture decision
+- [[Architecture-Decisions#ADR-37]] -- Self-reflection architecture decision
+
+---
+
+## 17. Self-Reflection Cycle
+
+### Happy Path
+
+1. Schedule trigger fires `reflection-cycle` skill for the operations team at 3 AM (see [[Triggers#Reflection Trigger]])
+2. **READINESS GATES:** Skill checks `bootstrapped=1`, `scope_keywords` present, and required tool bundle (`vault_get`, `vault_set`, `memory_save`, `memory_search`, `memory_list`, `list_completed_tasks`). All gates pass -- proceed
+3. **JOURNAL READ:** `vault_get("reflection:journal")` returns previous journal with `next_focus: "task completion time"`
+4. **EVIDENCE GATHER:** `list_completed_tasks` retrieves last 50 completed tasks. Pattern analysis identifies 12 tasks with >10 min completion time for simple queries
+5. **DIAGNOSE:** Highest-impact issue: slow response template loading adds ~3 min per task. Evidence: 12/50 tasks affected
+6. **PROPOSE:** Draft change: add early-exit to response template skill when input matches a known pattern. Before/after comparison shows expected 60% reduction in affected task completion time
+7. **APPLY:** Change submitted through evolution flow (governance enforced). Parent approves via standard evolution guardrails
+8. **JOURNAL UPDATE:** `vault_set("reflection:journal", ...)` records diagnosis, proposal, outcome (applied), next focus ("error rate patterns")
+
+### Edge Case: No Actionable Issue
+
+1. Trigger fires, readiness gates pass
+2. Evidence gathered -- all tasks within normal parameters
+3. Diagnosis: no significant inefficiency detected
+4. Change skipped -- journal updated with "no action taken", next focus unchanged
+
+### Edge Case: Tool Missing
+
+1. Trigger fires
+2. Readiness gate check: `list_completed_tasks` not in team's `allowed_tools`
+3. Skill logs warning: `"Reflection skipped: missing tool list_completed_tasks"`
+4. Exit without error. Trigger remains active for next firing
+
+---
+
+## 18. Dead-Letter Detection
+
+### Happy Path: Stalled Task Detected
+
+1. Schedule trigger fires `dead-letter-scan` on the main team every 10 minutes (see [[Triggers#Dead-Letter Detection Trigger]])
+2. Scan queries `task_queue` for `pending` tasks older than 1 hour and `pending`/`running` tasks older than 24 hours
+3. One task found: `task_id=42`, team `ops-team`, status `pending`, age 2 hours 15 minutes
+4. **Warning-level alert:** logged at `warn` level. Alert routed to originating channel (if available) or escalated
+5. Next scan (10 min later): same task still pending, age 2 hours 25 minutes -- warning repeated
+6. Team processes the task before the 24-hour threshold -- task transitions to `done`, no further alerts
+
+### Edge Case: 24-Hour Escalation
+
+1. Task `task_id=99`, team `research-team`, status `running`, age 25 hours
+2. **Error-level alert:** logged at `error` level. Alert escalated through hierarchy
+3. Main team delivers escalation to user via channel adapter (root team escalation path)
+4. Operator investigates -- blocked session due to missing API credentials. Credentials added, task resumes
+
+### Edge Case: Clean Scan
+
+1. Trigger fires, scans `task_queue`
+2. No tasks exceed either threshold
+3. Logged at `debug` level: "Dead-letter scan clean"
+4. No alerts generated

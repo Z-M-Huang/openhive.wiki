@@ -221,3 +221,21 @@ When creating skills, agents first search the Vercel skills ecosystem (skills.sh
 This leverages an ecosystem of 269+ reusable skills across 40+ coding agents without requiring a custom registry. When no match is found or skills.sh is unreachable, skills are created from scratch as described above.
 
 For the full adoption flow, format conversion, trust signals, and the `search_skill_repository` tool, see [[Skill-Repository]].
+
+---
+
+## Performance Guidance
+
+### Early-Exit Monitoring
+
+Monitoring skills that run on schedule triggers should implement early-exit when no actionable data is found. When the external source returns zero warnings or errors, the skill should report a clean status without performing full LLM analysis — reducing execution time from ~72s to <5s for clean checks. Self-reflection cycles (see [[Self-Evolution#Self-Reflection]]) can detect consecutive clean checks and propose this optimization.
+
+### Parallel Query Patterns
+
+When a skill needs multiple independent data sources, prefer parallel queries over sequential chains:
+
+- `memory_search` + `vault_get` can run concurrently (different stores)
+- Multiple `query_team` calls for independent data should be issued simultaneously (e.g., "Query financial-news and stock-data simultaneously for independent data")
+- `list_completed_tasks` + `memory_list` are independent reads
+
+Include explicit parallel instructions in skill definitions when the data sources have no dependency between them.

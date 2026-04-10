@@ -52,12 +52,13 @@ Direct function calls. No serialization. No HTTP roundtrip. The AI SDK calls `ex
 
 | Tool | Purpose | Enforcement |
 |------|---------|-------------|
-| `spawn_team(name, config_path?, description?, scope_accepts?, init_context?, credentials?)` | Create a new team session from config. Optionally passes user context. Credentials are written to `team_vault` via `vault_set` with `is_secret=1`. Child retrieves them with `vault_get`. Auto-queues bootstrap task. Bootstrap also creates a disabled `learning-cycle` trigger for the team (nightly cron with per-team jitter). | Records parent-child in org tree. Validates config. Bootstrap task inherits originating channel. |
+| `spawn_team(name, config_path?, description?, scope_accepts?, init_context?, credentials?)` | Create a new team session from config. Optionally passes user context. Credentials are written to `team_vault` via `vault_set` with `is_secret=1`. Child retrieves them with `vault_get`. Auto-queues bootstrap task. Bootstrap also creates an active `learning-cycle` trigger for the team (readiness gates per [[Architecture-Decisions#ADR-35]]) (nightly cron with per-team jitter). | Records parent-child in org tree. Validates config. Bootstrap task inherits originating channel. |
 | `delegate_task(team, task, priority?)` | Send a task to a child team | Validates caller is parent. Enqueues in priority queue. Threads originating channel for notification routing. |
 | `query_team(team, query)` | Synchronously query a child team and return its response | Validates caller is parent. |
-| `escalate(message, reason?)` | Send an issue to the caller's parent | Delivers to immediate parent only. Logged with correlation ID. |
+| `escalate(message, reason?)` | Send an issue to the caller's parent. Escalation chain: child -> parent -> main -> user (each level calls `escalate` to bubble up). | Delivers to immediate parent only. Logged with correlation ID. |
 | `send_message(target, message)` | Direct message to parent or child | Validates target is caller's direct parent or child. |
 | `get_status(team?)` | Query status of managed teams | Returns only the caller's own children. Shows queue depth, current task, pending tasks. |
+| `list_completed_tasks(team?, since?, limit?)` | Query completed tasks from `task_queue`. Default: caller's own team, last 7 days, limit 50. Returns: task_id, duration_ms, status (`done`/`failed`/`cancelled`), result_snippet (first 200 chars), created_at. Evidence source for self-reflection sessions. See [[Architecture-Decisions#ADR-37]]. | Read-only. Validates caller is parent of target team (or own team). |
 | `list_teams(recursive?)` | List child teams with descriptions, scope keywords, and status for routing decisions | Returns only the caller's own children (and optionally their descendants). Provides team name, description, keywords, status, queue depth. |
 | `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team. No learning-specific fields — `scope_keywords` changes affect the next learning cycle automatically. | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
 | `shutdown_team(name, cascade?)` | End a child team's session and clean up all team data | Terminates session. Deletes all team-scoped DB rows (including `memories`, `memory_chunks`). Removes `.run/teams/{name}/` directory. With `cascade: true`, recursively shuts down all descendants depth-first. |
@@ -66,6 +67,8 @@ Direct function calls. No serialization. No HTTP roundtrip. The AI SDK calls `ex
 | `list_trusted_senders(channel_type?, trust_level?)` | View trust status across channels. Read-only query on `sender_trust` table. | None (read-only). |
 
 > **Note:** The trust management tools (`add_trusted_sender`, `revoke_sender_trust`, `list_trusted_senders`) are available to the main agent only. Child teams cannot manage sender trust.
+
+> **Note:** `list_completed_tasks` returns historical task records for evidence gathering (e.g., self-reflection sessions). For real-time queue state, use `get_status`.
 
 ### vault-tools.ts
 

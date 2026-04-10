@@ -46,6 +46,25 @@ Learning cycle operations (triggered by the `learning-cycle.md` system skill) pr
 - **Finding stored** -- logged at `info` level when a new memory entry is created from a learning finding. Includes topic, source URL, confidence level, and memory type (`lesson` or `reference`).
 - **Journal updated** -- logged at `debug` level when the learning progression journal is written back to the vault via `vault_set("learning:journal", ...)`. Includes topics covered count and next focus topic.
 
+### Reflection Cycle Events
+
+Reflection cycle operations (triggered by the `reflection-cycle` system skill) produce structured log entries:
+
+- **Reflection session start** -- logged at `info` level with team name and trigger source.
+- **Evidence gathered** -- logged at `info` level when completed tasks are queried for outcome patterns. Includes task count and date range.
+- **Diagnosis identified** -- logged at `info` level when the highest-impact issue is identified. Includes issue description and evidence count.
+- **Change applied** -- logged at `info` level when a skill/rule change is applied via evolution flow. Includes before/after summary.
+- **Change skipped** -- logged at `info` level when no actionable issue is found or cooldown is active.
+- **Reflection complete** -- logged at `info` level with duration, diagnosis summary, and outcome. See [[Self-Evolution#Self-Reflection]].
+
+### Dead-Letter Detection Events
+
+Dead-letter detection operations (triggered by the `dead-letter-scan` schedule trigger) produce structured log entries:
+
+- **Stalled task warning** -- logged at `warn` level when a `pending` task exceeds 1 hour. Includes task ID, team name, and age.
+- **Stalled task error** -- logged at `error` level when a `pending` or `running` task exceeds 24 hours. Includes task ID, team name, age, and escalation target.
+- **Dead-letter scan clean** -- logged at `debug` level when a scan finds no stalled tasks. See [[Triggers#Dead-Letter Detection Trigger]].
+
 ## Transports (Dual Output)
 
 Logs go to **two destinations** simultaneously:

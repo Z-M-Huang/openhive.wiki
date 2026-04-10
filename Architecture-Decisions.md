@@ -305,6 +305,7 @@ Configuration files:
 **Consequences:**
 - Single source of truth: all config is in `/data/config/` (mounted as a volume).
 - No env var sprawl in docker-compose.yml.
+- **Narrow exception: `TZ` environment variable.** Standard Linux `TZ` (e.g., `America/New_York`) is permitted for cron schedule evaluation. Default: `America/New_York`. Cron expressions in `trigger_configs` are evaluated in the configured TZ. All log timestamps remain UTC regardless of `TZ` setting. This does not reopen general app configuration through environment variables. See [[Triggers#Timezone Handling]].
 - `BootstrapDeps` still accepts path overrides for testing (`deps?.dataDir`, etc.) but production uses hardcoded defaults.
 - Log level is configured in `config.yaml` as `log_level: info|debug|warn|error|trace`.
 
@@ -678,11 +679,11 @@ Is this a file artifact (generated code, reports, exports)?
 
 ### ADR-33: Autonomous Learning System
 
-**Status:** Accepted
+**Status:** Accepted [Bootstrap section Superseded by [[Architecture-Decisions#ADR-35]]]
 
 **Context:** Teams start with only bootstrap context and accumulate knowledge only through assigned tasks. Relevant external knowledge (best practices, tool updates, security advisories) goes undiscovered. Manual knowledge curation doesn't scale. The existing trigger engine (ADR-7) provides scheduling, the memory system (ADR-29) provides knowledge storage, and the self-evolution model provides a precedent for agents improving themselves.
 
-**Decision:** Add a system skill (`/app/system-rules/skills/learning-cycle.md`) that defines a structured learning workflow. A learning trigger is created for every team at bootstrap (disabled by default). The parent enables it via `enable_trigger` when the team is ready. The skill composes existing tools (`web_fetch`, browser tools, memory tools, vault tools) — no new tools or tables.
+**Decision:** Add a system skill (`/app/system-rules/skills/learning-cycle.md`) that defines a structured learning workflow. A learning trigger is created for every team at bootstrap (active with readiness gates — see ADR-35). The readiness gates are evaluated at runtime before each learning cycle executes. The skill composes existing tools (`web_fetch`, browser tools, memory tools, vault tools) — no new tools or tables.
 
 #### Session-Based Source Validation
 
@@ -721,7 +722,7 @@ Examples of mirrors: syndicated articles republished verbatim, scraped documenta
 
 #### Learning Configuration
 
-Learning requires no per-team config. Bootstrap creates a disabled `learning-cycle` trigger for every team. The parent enables it when the team is ready.
+Learning requires no per-team config. Bootstrap creates an active `learning-cycle` trigger for every team (readiness gates evaluated at runtime; see ADR-35).
 
 **System defaults** (not configurable per team):
 
@@ -832,7 +833,7 @@ The system skill defines these phases:
 
 #### Bootstrap Integration
 
-During bootstrap, the **parent** creates a disabled learning trigger for **every** team (including the main team):
+During bootstrap, the system creates an active learning trigger for **every** team (including the main team), with readiness gates per ADR-35:
 
 ```
 create_trigger(team, "learning-cycle", "schedule",
@@ -841,12 +842,12 @@ create_trigger(team, "learning-cycle", "schedule",
   "learning-cycle")
 ```
 
-The trigger is created in **disabled** state. Key details:
+The trigger is created in **active** state. Key details:
 
 - **Nightly cron** (`0 2 * * *`) — runs every night at 2am base time, not weekly.
 - **Per-team jitter** — 0–30 minute offset, deterministic from a hash of the team name. This prevents all teams from firing simultaneously and creating a burst of web requests.
 - **Re-bootstrap safe** — if the trigger already exists, bootstrap skips creation (no duplicates).
-- **Disabled by default** — the trigger exists but does not fire until the parent explicitly calls `enable_trigger(team, "learning-cycle")`.
+- **Active with readiness gates (ADR-35)** — the trigger is active but readiness gates (bootstrapped=1, scope_keywords, 6 tools) are checked at runtime before each cycle executes.
 
 Trigger management is parent-only (per Triggers.md). The parent handles:
 - **Enable**: `enable_trigger(team, "learning-cycle")` when the team is ready to learn
@@ -955,3 +956,111 @@ A new terminal task status `cancelled` is introduced (`pending → running → d
 - The `allow` policy preserves pre-ADR-34 behavior. Under `allow`, `active_task_id` is never set, so no single-slot tracking limitation applies. Switching from `allow` to a tracking policy takes effect on the next firing — no migration of existing state is needed since there is none.
 - Stale `active_task_id` references (task in terminal state but reference not yet cleared) are handled defensively — the engine verifies the task is still active (`pending` or `running`) before applying the overlap policy. Only terminal states (`done`, `failed`, `cancelled`) are treated as stale.
 - `test_trigger` does not participate in overlap tracking — it neither sets `active_task_id` nor triggers overlap detection.
+
+---
+
+### ADR-35: Bootstrap Learning Triggers as Active
+
+**Status:** Accepted
+
+**Context:** ADR-33 bootstraps learning triggers as disabled, requiring the parent to call `enable_trigger` before learning can begin. In practice, every parent enables the trigger immediately after spawn, making the disabled-by-default state a ceremony step that delays learning without adding safety. Three of six production teams never had learning enabled because no parent remembered to call `enable_trigger`.
+
+**Decision:** Bootstrap creates the learning trigger with `state='active'` and the existing daily cron (`0 2 * * *` + per-team jitter). Three readiness gates are evaluated at runtime when the trigger fires:
+
+1. `bootstrapped=1` — team has completed its bootstrap task
+2. `scope_keywords` present — at least one scope keyword exists for topic derivation
+3. All 6 required tools present — `web_fetch`, `vault_set`, `vault_get`, `memory_save`, `memory_search`, `memory_list`
+
+If any gate fails, the skill logs a warning naming the failing gate(s) and skips execution. The trigger remains active — the next scheduled firing re-evaluates gates. The parent retains full authority to disable or update the trigger via `disable_trigger` / `update_trigger`.
+
+**Supersedes ADR-33 bootstrap section.** ADR-33's "disabled by default" bootstrap behavior is replaced by "active with readiness gates." All other ADR-33 decisions (session validation, corroboration, journal, deprioritized sources) remain unchanged.
+
+See [[Triggers#Learning Trigger]], [[Self-Evolution#Autonomous Learning]], [[Team-Configuration#Autonomous Learning]].
+
+**Consequences:**
+- Teams begin learning as soon as readiness gates pass — no parent ceremony step.
+- Gate-skip-and-log means a trigger created before tools are provisioned is harmless; it simply skips until ready.
+- Parents can still disable learning at any time — the authorization model is unchanged.
+- Existing trigger management tools (enable/disable/update/test) work identically.
+- The readiness gate check adds negligible overhead (3 SQLite reads per firing).
+
+---
+
+### ADR-36: Main Team Task Processing and Dead-Letter Detection
+
+**Status:** Accepted
+
+**Context:** The main team runs a task consumer like any other team, but its operational role is unique: it handles user-facing interactions, delegates to children, and runs maintenance. There is no mechanism to detect tasks stuck in `pending` or `running` for abnormally long periods — a crashed child or blocked session leaves tasks silently unprocessed. The current docs describe root escalation as an error (Scenarios.md:303-306). In production, 5 escalations sat pending for 1-4 days because main never dequeued them.
+
+**Decision:**
+
+#### Main Team Bootstrap
+
+Main bootstraps with `bootstrapped=1` and a task consumer enabled. Maintenance operations (rule updates, org-tree changes, dead-letter scans) run in dedicated topic sessions per [[Conversation-Threading]]. The main team processes its own task queue like any child team — escalations, trigger adjustments, and governance tasks all flow through the standard workflow (see [[Task-Workflow]]).
+
+#### Dead-Letter Detection
+
+A schedule trigger on the main team fires every 10 minutes to scan `task_queue` for stalled tasks across all teams:
+
+- `pending` > 1 hour → warning alert
+- `pending` or `running` > 24 hours → error alert
+
+```
+create_trigger("main", "dead-letter-scan", "schedule",
+  { cron: "*/10 * * * *" },
+  "Scan task_queue for stalled tasks: pending >1hr=warning, >24hr=error",
+  "dead-letter-scan")
+```
+
+Excluded: `cancelled` tasks (terminal, not stalled). Tasks that transitioned to `running` are no longer pending — only re-alert if `running` exceeds 24 hours.
+
+#### Alert Routing
+
+Alerts route to the originating channel (`sourceChannelId`) when available. For schedule-triggered tasks (no source channel), alerts follow the escalation chain.
+
+#### Root-Team Escalation
+
+The root team (main) has no parent. The escalation chain is: child → parent → main → user. Main escalates directly to the user when it cannot address an issue. Root-team owns its own maintenance triggers (dead-letter scan, learning, reflection). See [[Triggers#Dead-Letter Detection Trigger]] and [[Durability-Recovery#Dead-Letter Detection]].
+
+**Consequences:**
+- Stalled tasks are surfaced within 10 minutes of threshold breach.
+- No new tables or columns — detection queries existing `task_queue` fields.
+- Alert routing reuses existing escalation chain; no new notification infrastructure.
+- Root-team special case avoids infinite escalation loop.
+- The 10-minute scan interval balances detection speed against query load.
+
+---
+
+### ADR-37: Self-Reflection Sessions
+
+**Status:** Accepted
+
+**Context:** Teams improve reactively through the evolution flow (detect problem → propose fix) and proactively through learning (discover external knowledge). Neither mechanism provides structured introspection: reviewing recent task outcomes to identify systematic inefficiencies or recurring failures. In production, every fix has been user-initiated — zero autonomous self-improvement occurred.
+
+**Decision:** Add a reflection-cycle skill (`/app/system-rules/skills/reflection-cycle.md`) that runs a 6-phase introspective cycle:
+
+1. **JOURNAL READ** — Load reflection journal from vault (`vault_get("reflection:journal")`)
+2. **EVIDENCE GATHER** — Query completed tasks via `list_completed_tasks` for outcome patterns (failures, duration outliers, user corrections)
+3. **DIAGNOSE** — Identify the single highest-impact inefficiency or failure pattern
+4. **PROPOSE** — Draft ONE skill/rule change targeting accuracy or efficiency only. No scope expansion, no new capabilities.
+5. **APPLY** — Apply through the standard evolution flow (governance guards enforced). Cooldown: same skill cannot be modified in consecutive cycles.
+6. **JOURNAL UPDATE** — Record diagnosis, proposal, outcome, and next focus in vault
+
+**Constraints:**
+- ONE change per cycle. Multiple diagnoses are journaled for future cycles.
+- Changes target accuracy (fewer failures) or efficiency (faster completion) only — no scope expansion, no new capabilities.
+- Teams can only modify their own team-owned skills and plugins (governance enforced).
+- Max duration: 15 minutes per session.
+
+**Schedule:** 1 hour after the learning trigger (3 AM base + per-team jitter). All teams including main. Same readiness gates as learning ([[Architecture-Decisions#ADR-35]]): `bootstrapped=1`, `scope_keywords` present, required tools present.
+
+**Required tools:** `vault_get`, `vault_set`, `memory_save`, `memory_search`, `memory_list`, `list_completed_tasks`
+
+See [[Self-Evolution#Self-Reflection]], [[Triggers#Reflection Trigger]], [[Organization-Tools]].
+
+**Consequences:**
+- Teams gain a structured mechanism for self-improvement based on their own task outcomes.
+- ONE-change-per-cycle + cooldown prevents cascading self-modifications.
+- Governance guards prevent scope creep — reflection cannot grant new capabilities.
+- Journal provides audit trail of all reflection decisions and their outcomes.
+- 15-minute budget limits resource consumption per reflection session.
