@@ -57,13 +57,13 @@ Reflection cycle operations (triggered by the `reflection-cycle` system skill) p
 - **Change skipped** -- logged at `info` level when no actionable issue is found or cooldown is active.
 - **Reflection complete** -- logged at `info` level with duration, diagnosis summary, and outcome. See [[Self-Evolution#Self-Reflection]].
 
-### Dead-Letter Detection Events
+### Stall Detection Events
 
-Dead-letter detection operations (triggered by the `dead-letter-scan` schedule trigger) produce structured log entries:
+Stall detection operations (emitted by the task queue stall detector) produce structured log entries:
 
 - **Stalled task warning** -- logged at `warn` level when a `pending` task exceeds 1 hour. Includes task ID, team name, and age.
 - **Stalled task error** -- logged at `error` level when a `pending` or `running` task exceeds 24 hours. Includes task ID, team name, age, and escalation target.
-- **Dead-letter scan clean** -- logged at `debug` level when a scan finds no stalled tasks. See [[Triggers#Dead-Letter Detection Trigger]].
+- **Stall detection scan clean** -- logged at `debug` level when a scan finds no stalled tasks. See [[Durability-Recovery#Stall Detection]].
 
 ## Transports (Dual Output)
 

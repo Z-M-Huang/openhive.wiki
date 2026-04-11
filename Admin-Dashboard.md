@@ -234,12 +234,13 @@ Monitor autonomous learning cycle progression.
 - Reflection journal viewer: click-through to vault journal via `/api/v1/vault/:team/reflection:journal`
 - See [[Architecture-Decisions#ADR-37]]
 
-#### Dead-Letter Monitor
+#### Stall Detection Monitor
 
 - Pending task counts exceeding thresholds (>1 hr warning, >24 hr error)
 - Stalled task table: task ID, team, age, severity, last status change
-- Escalation history: recent dead-letter alerts with resolution status
-- See [[Architecture-Decisions#ADR-36]]
+- Escalation history: recent stall detection alerts with resolution status
+- Stall detection is engine-level infrastructure, not a managed trigger. It does not appear in the Trigger Manager panel.
+- See [[Architecture-Decisions#ADR-38]]
 
 ### 10. Plugin Tools Manager
 

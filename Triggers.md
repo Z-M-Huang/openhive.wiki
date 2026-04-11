@@ -268,23 +268,9 @@ create_trigger(team, "reflection-cycle", "schedule",
 
 This creates a nightly trigger (every day at 3 AM base time) with per-team jitter, one hour after the learning trigger. Readiness gates apply identically to the learning trigger (tool bundle + `bootstrapped=1`). The reflection skill requires: `vault_get`, `vault_set`, `memory_save`, `memory_search`, `memory_list`, `list_completed_tasks`. **Max duration: 15 minutes.** See [[Self-Evolution#Self-Reflection]].
 
-### Dead-Letter Detection Trigger
+### Dead-Letter Detection (Removed)
 
-A dead-letter detection trigger runs on the main team only. It scans the `task_queue` for stalled tasks. See [[Architecture-Decisions#ADR-36]].
-
-```
-create_trigger("main", "dead-letter-scan", "schedule",
-  { cron: "*/10 * * * *" },
-  "Scan task_queue for stalled tasks",
-  "dead-letter-scan")
-```
-
-This fires every 10 minutes on the main team. No jitter — only one instance exists. The scan checks:
-
-- `pending` tasks older than 1 hour → warning-level alert
-- `pending` or `running` tasks older than 24 hours → error-level alert + escalation through hierarchy
-
-Results are logged; alerts route to the originating channel when available, otherwise escalated. See [[Durability-Recovery#Dead-Letter Detection]].
+The `dead-letter-scan` schedule trigger was removed in [[Architecture-Decisions#ADR-38]]. Task stall detection is now an engine-level infrastructure check in `task-consumer.ts`, not a trigger. See [[Durability-Recovery#Stall Detection]].
 
 ### Timezone Handling
 

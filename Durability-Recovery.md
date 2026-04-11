@@ -85,16 +85,16 @@ flowchart TD
 
 **No manual intervention is required.** The only observable effect is that the task restarts from the beginning (not from a mid-task checkpoint). Tasks that were `running` at crash time are retried as `pending` on the next startup.
 
-## Dead-Letter Detection
+## Stall Detection
 
-Stalled tasks are detected by a schedule trigger on the main team that scans `task_queue` every 10 minutes. This is a detection mechanism, not a recovery mechanism — it alerts operators to tasks that may need manual intervention.
+Stalled tasks are detected by the task queue engine's built-in stall detector, a periodic infrastructure check running every 10 minutes. This is a detection mechanism, not a recovery mechanism — it alerts operators to tasks that may need manual intervention.
 
 | Condition | Severity | Action |
 |---|---|---|
 | `pending` > 1 hour | warning | Alert to originating channel or escalate |
 | `pending` or `running` > 24 hours | error | Alert + escalate through hierarchy |
 
-Dead-letter detection complements restart recovery (above). Restart recovery handles crash scenarios by resetting `running` tasks to `pending`. Dead-letter detection handles non-crash scenarios where tasks are stuck due to blocked sessions, missing tools, or other runtime issues. See [[Architecture-Decisions#ADR-36]] and [[Triggers#Dead-Letter Detection Trigger]].
+Stall detection complements restart recovery (above). Restart recovery handles crash scenarios by resetting `running` tasks to `pending`. Stall detection handles non-crash scenarios where tasks are stuck due to blocked sessions, missing tools, or other runtime issues. See [[Architecture-Decisions#ADR-38]].
 
 ## Automated Backups
 

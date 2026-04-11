@@ -99,7 +99,7 @@ Each active topic gets its own `handleMessage()` / `streamText()` session runnin
 
 **Shared system prompt, separate histories.** All topic sessions for the same channel share the same system prompt (identity, rules, skills). However, each session's conversation history is scoped to its topic, loaded from `channel_interactions` rows where `topic_id` matches. This prevents context contamination between topics while keeping the agent's capabilities consistent.
 
-**Main-team maintenance sessions.** The main team uses topic sessions for internal maintenance operations such as dead-letter scanning, reflection cycles, and other governance triggers. These maintenance sessions are schedule-triggered, do not originate from a channel, and their results remain in the task queue rather than being pushed to a channel. See [[Architecture-Decisions#ADR-36]] and [[Task-Workflow]].
+**Main-team maintenance sessions.** The main team uses topic sessions for internal maintenance operations such as reflection cycles and other governance triggers. These maintenance sessions are schedule-triggered, do not originate from a channel, and their results remain in the task queue rather than being pushed to a channel. See [[Architecture-Decisions#ADR-37]] and [[Task-Workflow]].
 
 ---
 

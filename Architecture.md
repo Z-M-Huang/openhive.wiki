@@ -296,7 +296,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | Trigger Engine | ~250 | Schedule/message/keyword handlers + dedup + rate limiting + circuit breaker |
 | Built-in tool guards + audit | ~300 | Workspace boundary enforcement, governance, credential write protection, audit logging (inline in tool definitions) |
 | Entry point (`entrypoint.ts` + `index.ts` + `bootstrap-helpers.ts`) | ~300 | Process setup, wire tools, triggers, health checks, start main agent |
-| `sessions/task-consumer.ts` + `message-handler.ts` | ~250 | Poll task queue, spawn sessions, route notifications, credential redaction |
+| `sessions/task-consumer.ts` + `message-handler.ts` | ~250 | Poll task queue, spawn sessions, route notifications, credential redaction, stall detection |
 | `sessions/ai-engine.ts` + `provider-registry.ts` | ~250 | AI SDK streamText() runner, multi-provider registry |
 | `sessions/tools/` (6 tools + guards + audit) | ~400 | Built-in Read/Write/Edit/Glob/Grep/Bash tools with inline security guards |
 | `sessions/skill-loader.ts` + `subagent-factory.ts` + `prompt-builder.ts` | ~250 | Load skills/*.md, create subagent tool definitions, assemble system prompt |

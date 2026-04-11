@@ -281,4 +281,4 @@ Learning topics are derived from the team's `scope_keywords` — changes to scop
 
 **Readiness gates.** Trigger execution is gated at runtime. A team must have `bootstrapped=1`, at least one `scope_keywords` entry, and all required tools in its `allowed_tools` before a learning or reflection trigger will execute. If any gate fails, the trigger fires but the skill exits with a warning. This allows triggers to be created at bootstrap time before the team is fully provisioned. See [[Architecture-Decisions#ADR-35]].
 
-**Timezone.** All schedule triggers (learning, reflection, dead-letter) use the server's local timezone, defaulting to `America/New_York`. Set the `TZ` environment variable to change. Jitter offsets are applied on top of the timezone-adjusted cron time. See [[Architecture-Decisions#ADR-18]].
+**Timezone.** All schedule triggers (learning, reflection) use the server's local timezone, defaulting to `America/New_York`. Set the `TZ` environment variable to change. Jitter offsets are applied on top of the timezone-adjusted cron time. See [[Architecture-Decisions#ADR-18]].

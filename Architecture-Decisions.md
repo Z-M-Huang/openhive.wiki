@@ -990,44 +990,27 @@ See [[Triggers#Learning Trigger]], [[Self-Evolution#Autonomous Learning]], [[Tea
 
 **Status:** Accepted
 
+**Superseded:** Dead-Letter Detection section superseded by [[Architecture-Decisions#ADR-38]]. Main Team Bootstrap and Root-Team Escalation sections remain active.
+
 **Context:** The main team runs a task consumer like any other team, but its operational role is unique: it handles user-facing interactions, delegates to children, and runs maintenance. There is no mechanism to detect tasks stuck in `pending` or `running` for abnormally long periods — a crashed child or blocked session leaves tasks silently unprocessed. The current docs describe root escalation as an error (Scenarios.md:303-306). In production, 5 escalations sat pending for 1-4 days because main never dequeued them.
 
 **Decision:**
 
 #### Main Team Bootstrap
 
-Main bootstraps with `bootstrapped=1` and a task consumer enabled. Maintenance operations (rule updates, org-tree changes, dead-letter scans) run in dedicated topic sessions per [[Conversation-Threading]]. The main team processes its own task queue like any child team — escalations, trigger adjustments, and governance tasks all flow through the standard workflow (see [[Task-Workflow]]).
+Main bootstraps with `bootstrapped=1` and a task consumer enabled. Maintenance operations (rule updates, org-tree changes) run in dedicated topic sessions per [[Conversation-Threading]]. The main team processes its own task queue like any child team — escalations, trigger adjustments, and governance tasks all flow through the standard workflow (see [[Task-Workflow]]).
 
 #### Dead-Letter Detection
 
-A schedule trigger on the main team fires every 10 minutes to scan `task_queue` for stalled tasks across all teams:
-
-- `pending` > 1 hour → warning alert
-- `pending` or `running` > 24 hours → error alert
-
-```
-create_trigger("main", "dead-letter-scan", "schedule",
-  { cron: "*/10 * * * *" },
-  "Scan task_queue for stalled tasks: pending >1hr=warning, >24hr=error",
-  "dead-letter-scan")
-```
-
-Excluded: `cancelled` tasks (terminal, not stalled). Tasks that transitioned to `running` are no longer pending — only re-alert if `running` exceeds 24 hours.
-
-#### Alert Routing
-
-Alerts route to the originating channel (`sourceChannelId`) when available. For schedule-triggered tasks (no source channel), alerts follow the escalation chain.
+*Superseded — see [[Architecture-Decisions#ADR-38]].*
 
 #### Root-Team Escalation
 
-The root team (main) has no parent. The escalation chain is: child → parent → main → user. Main escalates directly to the user when it cannot address an issue. Root-team owns its own maintenance triggers (dead-letter scan, learning, reflection). See [[Triggers#Dead-Letter Detection Trigger]] and [[Durability-Recovery#Dead-Letter Detection]].
+The root team (main) has no parent. The escalation chain is: child → parent → main → user. Main escalates directly to the user when it cannot address an issue. Root-team owns its own maintenance triggers (learning, reflection). See [[Triggers#Reflection Trigger]] and [[Durability-Recovery#Stall Detection]].
 
 **Consequences:**
-- Stalled tasks are surfaced within 10 minutes of threshold breach.
-- No new tables or columns — detection queries existing `task_queue` fields.
 - Alert routing reuses existing escalation chain; no new notification infrastructure.
 - Root-team special case avoids infinite escalation loop.
-- The 10-minute scan interval balances detection speed against query load.
 
 ---
 
@@ -1064,3 +1047,70 @@ See [[Self-Evolution#Self-Reflection]], [[Triggers#Reflection Trigger]], [[Organ
 - Governance guards prevent scope creep — reflection cannot grant new capabilities.
 - Journal provides audit trail of all reflection decisions and their outcomes.
 - 15-minute budget limits resource consumption per reflection session.
+
+---
+
+### ADR-38: Task Queue Stall Detection (Engine-Level Infrastructure)
+
+**Status:** Accepted
+
+**Supersedes:** Dead-Letter Detection section of [[Architecture-Decisions#ADR-36]]
+
+**Context:** ADR-36 introduced dead-letter detection as a scheduled trigger on the main team, consuming an LLM session every 10 minutes to run a SQL scan. This is unnecessary overhead — the detection logic requires no LLM judgment. It also couples a system-level concern to the main team's trigger/task pipeline. The existing codebase has precedent for infrastructure-level periodic checks: `cleanOlderThan()` for channel interaction cleanup, BrowserRelay idle cleanup.
+
+**Decision:** Stall detection is a periodic infrastructure check in `task-consumer.ts`, not a trigger.
+
+#### Execution Model
+
+A `startStallDetector()` function runs a `setInterval` every 10 minutes inside the task-consumer module. Called from bootstrap after trigger engine init. No LLM session, no task queue entry, no trigger row. Stopped via `stopStallDetector()` on graceful shutdown.
+
+Always-on, non-configurable. Not visible in the Trigger Manager panel — it is infrastructure, not a managed trigger. The Stall Detection Monitor panel on the Admin Dashboard queries `task_queue` directly (unchanged from ADR-36).
+
+#### Detection Rules
+
+Query `task_queue` for non-terminal tasks exceeding thresholds:
+
+- `pending` > 1 hour → warning
+- `pending` or `running` > 24 hours → error + escalation
+
+Exclusions:
+
+- `cancelled` tasks (terminal, not stalled)
+- Tasks with status `done` or `failed` (terminal)
+
+Re-alert behavior: each scan re-alerts for tasks still exceeding thresholds. Repeated warnings on successive scans are intentional — keeps stalled tasks visible until resolved.
+
+#### Alert Routing
+
+Follows the same routing semantics as the former trigger-based scan:
+
+- `sourceChannelId` present on stalled task → route alert to originating channel
+- `sourceChannelId` absent (schedule-triggered tasks, escalations) → route via `escalate()` to the stalled task's parent team, following the standard escalation chain (child → parent → main → user)
+
+Stall alerts are engine-level system notifications (like overlap alerts per [[Triggers#Overlap Alerts]]), not task-completion notifications. They bypass the task-notification pipeline in Channel-Adapters. This is consistent with how overlap alerts already work.
+
+#### Migration / Cleanup
+
+Bootstrap sequence:
+
+1. `DELETE FROM trigger_configs WHERE team = 'main' AND name = 'dead-letter-scan'`
+2. `initTriggerEngine()` / `loadFromStore()` — old trigger no longer loaded
+3. `startStallDetector()` — new infrastructure detector begins
+
+Order matters: cleanup BEFORE trigger load prevents the old trigger from registering and firing alongside the new detector.
+
+No schema changes — detection queries existing `task_queue` fields (`status`, `created_at`, `team`, `options→sourceChannelId`).
+
+#### Operator Visibility
+
+- **Admin Dashboard:** Stall Detection Monitor panel (renamed from Dead-Letter Monitor) queries `task_queue` directly. Panel is unchanged — it reads task_queue, not trigger state.
+- **Trigger Manager:** the `dead-letter-scan` trigger no longer appears. Stall detection is not a trigger and is not managed through Trigger Manager.
+- **Logging:** same structured log entries (warn/error/debug levels), attributed to "stall detector" instead of "dead-letter-scan trigger". See [[Logging#Stall Detection Events]].
+
+**Consequences:**
+- Stalled tasks surfaced within 10 minutes of threshold breach (unchanged).
+- No LLM sessions consumed for stall checks.
+- One fewer trigger on the main team.
+- No schema changes.
+- Detection applies to all tasks regardless of source.
+- Always-on — no admin toggle to accidentally disable.

@@ -302,7 +302,7 @@ sequenceDiagram
 
 ### Root Team Escalation
 
-`escalate` called by main (root) team -- valid per escalate.ts:51. Root escalations are delivered to the user directly via the originating channel adapter, since the root team has no parent. This is the expected path for governance alerts (dead-letter detection, reflection findings) that originate on the main team.
+`escalate` called by main (root) team -- valid per escalate.ts:51. Root escalations are delivered to the user directly via the originating channel adapter, since the root team has no parent. This is the expected path for governance alerts (stall detection, reflection findings) that originate on the main team.
 
 ### Sequence Diagram
 
@@ -1059,7 +1059,7 @@ sequenceDiagram
 - [[Channel-Adapters]] -- Channel adapter configuration and trust policies
 - [[Admin-Dashboard]] -- Dashboard panels, API, and deployment
 - [[Architecture-Decisions#ADR-35]] -- Readiness gates for trigger execution
-- [[Architecture-Decisions#ADR-36]] -- Dead-letter detection architecture decision
+- [[Architecture-Decisions#ADR-38]] -- Stall detection architecture decision
 - [[Architecture-Decisions#ADR-37]] -- Self-reflection architecture decision
 
 ---
@@ -1093,11 +1093,11 @@ sequenceDiagram
 
 ---
 
-## 18. Dead-Letter Detection
+## 18. Stall Detection
 
 ### Happy Path: Stalled Task Detected
 
-1. Schedule trigger fires `dead-letter-scan` on the main team every 10 minutes (see [[Triggers#Dead-Letter Detection Trigger]])
+1. Stall detector periodic scan runs (every 10 minutes, engine-level infrastructure — see [[Architecture-Decisions#ADR-38]])
 2. Scan queries `task_queue` for `pending` tasks older than 1 hour and `pending`/`running` tasks older than 24 hours
 3. One task found: `task_id=42`, team `ops-team`, status `pending`, age 2 hours 15 minutes
 4. **Warning-level alert:** logged at `warn` level. Alert routed to originating channel (if available) or escalated
@@ -1113,7 +1113,7 @@ sequenceDiagram
 
 ### Edge Case: Clean Scan
 
-1. Trigger fires, scans `task_queue`
+1. Stall detector scan runs
 2. No tasks exceed either threshold
-3. Logged at `debug` level: "Dead-letter scan clean"
+3. Logged at `debug` level: "Stall detection scan clean"
 4. No alerts generated
