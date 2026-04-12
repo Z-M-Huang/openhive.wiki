@@ -4,24 +4,7 @@
 
 OpenHive uses the Vercel AI SDK 6 (`ai@^6`) as its session engine. Each team session is powered by `streamText()` with tool-loop support, inline tool definitions, and per-step callbacks.
 
-```typescript
-const activeSkill = await resolveActiveSkill(teamName, task);
-const activeSkillRequiredTools = activeSkill?.requiredTools ?? [];
-const pluginTools = await loadPluginTools(teamName, activeSkillRequiredTools, teamConfig.allowed_tools);
-
-const result = await streamText({
-  model: registry.languageModel(`${providerName}:${modelId}`),
-  system: buildRuleCascade(teamName, ancestors, runDir, dataDir, systemRulesDir)
-           + "\n" + loadActiveSkillContent(runDir, teamName, activeSkill),
-  messages: [{ role: 'user', content: task }],
-  tools: { ...builtinTools, ...orgTools, ...triggerTools, ...browserTools, ...webFetchTool, ...skillRepoTools, ...vaultTools, ...subagentTools, ...pluginTools, ...externalMcpTools },
-  activeTools: resolveActiveTools(allToolNames, teamConfig.allowed_tools, activeSkillRequiredTools),
-  maxSteps: teamConfig.maxTurns || 50,
-  onStepFinish({ stepType, text, toolCalls }) {
-    // Progress reporting: ack on first text, progress on tool calls
-  },
-});
-```
+Each team session is created via `streamText()` with: a model resolved from the provider registry, a system prompt assembled from the rule cascade plus active skill content, the task as the user message, a merged tool set (built-ins + org + trigger + browser + web-fetch + vault + subagent + external MCP + plugin tools), an `activeTools` filter that enforces the deny-by-default allowlist, and a configurable `maxSteps` limit (default 50). Progress is reported via `onStepFinish` callbacks.
 
 **Key components explained:**
 
@@ -61,33 +44,7 @@ Plugin tools are team-local TypeScript `tool()` definitions stored in `.run/team
 7. **Apply allowlist** — Keep only namespaced tools matched by `allowed_tools`
 8. **Merge into activeTools** — Add the remaining tools to the session
 
-```typescript
-// plugin-loader.ts
-async function loadPluginTools(
-  teamName: string,
-  requiredTools: string[],
-  allowedTools: string[],
-): Promise<Record<string, Tool>> {
-  const pluginsDir = path.join('.run/teams', teamName, 'plugins');
-  const tools: Record<string, Tool> = {};
-
-  for (const toolName of requiredTools) {
-    const meta = await pluginToolStore.get(teamName, toolName);
-    if (!meta || meta.status !== 'active' || !meta.verification.passed) continue;
-
-    const toolFile = path.join(pluginsDir, `${toolName}.ts`);
-    if (!fs.existsSync(toolFile)) continue;  // Skip if tool file doesn't exist
-
-    const toolModule = await import(toolFile);
-    if (isValidTool(toolModule.default)) {
-      const namespacedName = `${teamName}.${toolName}`;
-      if (!matchesAllowedTools(namespacedName, allowedTools)) continue;
-      tools[namespacedName] = toolModule.default;
-    }
-  }
-  return tools;
-}
-```
+The plugin loader iterates over the active skill's required tools, checks each tool's metadata in the `plugin_tools` SQLite table (skipping non-active or failed-verification entries), verifies the source file exists on disk, imports the module, validates the tool interface, namespaces it as `{team_name}.{tool_name}`, checks against the team's `allowed_tools`, and returns only the tools that pass all checks.
 
 **Namespace isolation (AC-9):**
 
@@ -98,15 +55,7 @@ async function loadPluginTools(
 
 **Built-in tool collision prevention:**
 
-```typescript
-// Built-in tool names that cannot be used as plugin tool names.
-// Non-built-in tools (org, trigger, vault, etc.) are structurally safe:
-// namespace prefixing ({team}.{name}) prevents collisions at load time.
-const RESERVED_NAMES = ['read', 'write', 'edit', 'glob', 'grep', 'bash'];
-if (RESERVED_NAMES.includes(toolName.toLowerCase())) {
-  throw new Error(`Tool name '${toolName}' is reserved`);
-}
-```
+Built-in tool names (`read`, `write`, `edit`, `glob`, `grep`, `bash`) are reserved and cannot be used as plugin tool names. Non-built-in tools (org, trigger, vault) are structurally safe from collision because namespace prefixing prevents conflicts at load time.
 
 **Generic task behavior (AC-7):**
 
@@ -115,21 +64,7 @@ if (RESERVED_NAMES.includes(toolName.toLowerCase())) {
 
 ## Provider Registry
 
-Provider profiles from `providers.yaml` are resolved into an AI SDK provider registry:
-
-```typescript
-import { createProviderRegistry } from 'ai';
-import { createAnthropic } from '@ai-sdk/anthropic';
-import { createOpenAI } from '@ai-sdk/openai';
-
-const registry = createProviderRegistry({
-  anthropic: createAnthropic({ apiKey }),
-  openai: createOpenAI({ apiKey, baseURL }),
-});
-const model = registry.languageModel(`${providerName}:${modelId}`);
-```
-
-Each profile in `providers.yaml` specifies a `provider` field (`anthropic` or `openai`) that determines which AI SDK provider is used. For OpenAI-compatible proxies, the `openai` provider uses `.chat()` to target the Chat Completions API.
+Provider profiles from `providers.yaml` are resolved into an AI SDK provider registry using `createProviderRegistry()`. Each profile's `provider` field (`anthropic` or `openai`) determines which SDK provider factory is used. Models are then resolved via the registry using the `{providerName}:{modelId}` format. For OpenAI-compatible proxies, the `openai` provider targets the Chat Completions API.
 
 ## Directory Layout
 
@@ -143,35 +78,15 @@ Three separate root directories govern where configuration, data, and runtime st
 
 All team working directories are rooted under `{runDir}/teams/{teamName}/`.
 
-## Function Signatures
+## Key Function Signatures
 
-### `handleMessage(msg, deps, opts?)`
-
-```typescript
-handleMessage(msg: ChannelMessage, deps: MessageHandlerDeps, opts?: HandleMessageOpts): Promise<MessageResult>
-// Assembles session config inline: resolves provider, builds rule cascade + active skill + memory,
-// assembles tools (built-in + org + trigger + browser + web-fetch + vault + subagent + external MCP), runs streamText(), returns result.
-```
+| Function | Purpose |
+|---|---|
+| `handleMessage(msg, deps, opts?)` | Assembles session config inline: resolves provider, builds rule cascade + active skill + memory, assembles tools, runs `streamText()`, returns result |
+| `resolveProvider(profileName, providers)` | Reads provider profile from `providers.yaml`, returns provider name (for registry lookup), model ID, and secret values for credential scrubbing |
+| `assembleTools(teamConfig, teamName, deps, ...)` | Builds the complete tool set: built-in tools with guards, org tools, trigger tools, browser tools, web-fetch, vault, subagent, external MCP, and plugin tools |
 
 Session configuration is assembled directly within `message-handler.ts` — there is no separate config builder. The prompt is assembled by `prompt-builder.ts` from core instructions (including workspace path), tool availability, vault secrets, HTTP rules, rule cascade, skills, memory, and recent conversation history.
-
-### `resolveProvider(profileName, providers)`
-
-```typescript
-resolveProvider(profileName: string, providers: ProvidersOutput): ResolvedProvider
-// Returns: { providerName, modelId, secrets }
-```
-
-Reads provider profile from `providers.yaml`. Returns the provider name (for registry lookup), model ID, and secret values for credential scrubbing.
-
-### `assembleTools(teamConfig, teamName, deps, ...)`
-
-```typescript
-assembleTools(teamConfig, teamName, deps, registry, profileName, modelId, ctx,
-              providerSecrets, credValues, sourceChannelId?): Promise<ToolSet>
-```
-
-Builds the complete tool set: built-in tools (with guards and audit wrappers), org tools, trigger tools, browser tools, web-fetch tool, vault tools (`vault_set`, `vault_get`, `vault_list`, `vault_delete`), subagent tools, external MCP tools, and plugin tools when an active skill declares them and the `plugin_tools` metadata row passes lifecycle + verification checks.
 
 ## Built-in Tools
 
@@ -192,15 +107,7 @@ All tools are wrapped with `withAudit()` for structured logging with vault secre
 
 Organization, trigger, browser, web-fetch, and vault tools are defined as inline AI SDK `tool()` definitions — no HTTP transport or MCP bridge. Vault tools (`vault_set`, `vault_get`, `vault_list`, `vault_delete`) follow the same pattern. Each builder function receives an `OrgToolContext` constructed from session dependencies (see [[Organization-Tools#OrgToolContext]]):
 
-```typescript
-const orgTools    = buildOrgTools(ctx);       // 12 org tools (spawn_team, delegate_task, ...)
-const trigTools   = buildTriggerTools(ctx);    // 6 trigger tools (create_trigger, ...)
-const brTools     = buildBrowserTools(ctx);    // 8 browser tools (conditional on @playwright/mcp)
-const fetchTool   = buildWebFetchTool(ctx);    // 1 web fetch tool with SSRF guards
-const vaultTools  = buildVaultTools(ctx);      // 4 vault tools (vault_set, vault_get, vault_list, vault_delete)
-```
-
-All tool definitions are wrapped with `withAudit()` for structured logging and credential scrubbing. Within each partition (org, trigger, browser), tools are sorted alphabetically by key for prompt cache stability — deterministic key order means the tools block in the system prompt hashes identically across sessions.
+Each tool category is built by a dedicated factory function (`buildOrgTools`, `buildTriggerTools`, `buildBrowserTools`, `buildWebFetchTool`, `buildVaultTools`) that receives the `OrgToolContext`. All tool definitions are wrapped with `withAudit()` for structured logging and credential scrubbing. Within each partition, tools are sorted alphabetically by key for prompt cache stability.
 
 `resolveActiveTools()` is extracted as a standalone utility. It takes the full set of tool names and the team's `allowed_tools` config, returning only the tools that match (supports exact names, `'*'` wildcard, and glob patterns). Plugin tools are matched against their namespaced keys such as `engineering.deploy_service` or `engineering.*`.
 
@@ -247,24 +154,7 @@ Each topic session shares the same system prompt (rules, skills) but maintains a
 
 ## Subagents
 
-Subagent definitions from `subagents/*.md` are converted into AI SDK `tool()` definitions. Each subagent tool wraps a `generateText()` call with isolated context:
-
-```typescript
-const subagentTool = tool({
-  description: agentDef.description,
-  parameters: z.object({ task: z.string() }),
-  execute: async ({ task }) => {
-    const result = await generateText({
-      model, system: agentDef.instructions,
-      messages: [{ role: 'user', content: task }],
-      tools: subagentTools, maxSteps: 10,
-    });
-    return result.text;
-  },
-});
-```
-
-Subagents run with isolated context — the parent session sees only the final result text, not intermediate tool calls.
+Subagent definitions from `subagents/*.md` are converted into AI SDK `tool()` definitions. Each subagent tool accepts a task string and wraps a `generateText()` call with isolated context — the parent session's tool loop calls the subagent tool, which runs its own inner session, and returns only the final result text. Intermediate tool calls within the subagent are not visible to the parent. See [[Subagents]] for the definition format.
 
 ## On-Demand Team Spawning
 

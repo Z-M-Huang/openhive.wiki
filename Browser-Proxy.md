@@ -33,23 +33,13 @@ The initial `client.connect()` has a 2-second timeout. If the MCP handshake does
 
 The relay auto-detects the Playwright-bundled Chromium binary from `PLAYWRIGHT_BROWSERS_PATH`:
 
-```
-$PLAYWRIGHT_BROWSERS_PATH/chromium-*/chrome-linux64/chrome
-```
-
-If found, it passes `--executable-path` to the CLI. This avoids the default behavior of looking for Google Chrome at `/opt/google/chrome/chrome`.
+If found, the relay passes `--executable-path` to the CLI pointing to the Playwright-bundled Chromium binary under `PLAYWRIGHT_BROWSERS_PATH`. This avoids the default behavior of looking for Google Chrome at a system path.
 
 ## Tool Registration
 
 Browser tools are conditionally registered in `buildBrowserTools(ctx: OrgToolContext)`:
 
-```typescript
-if (deps.browserRelay?.available) {
-  tools.push(...buildBrowserTools(ctx));
-}
-```
-
-This means:
+Browser tools are conditionally included when the BrowserRelay reports itself as available. This means:
 - No `@playwright/mcp` installed → no browser tools available
 - Relay available but team has no `browser:` config → tools exist but return error on call (Gate 1)
 - Relay available and team has `browser:` config → tools work
@@ -116,22 +106,9 @@ Each browser tool is wrapped with `withAudit()` (tool-audit.ts), which logs tool
 
 Add to a team's `config.yaml`:
 
-```yaml
-browser:
-  allowed_domains:       # optional — omit for unrestricted access
-    - "*.example.com"
-    - "example.com"
-  timeout_ms: 30000      # optional, default 30000 — accepted in config schema but not yet consumed by browser tools
-```
+Browser configuration in `config.yaml` supports an optional `allowed_domains` list (for restricting navigable URLs) and an optional `timeout_ms` (default 30000, accepted in schema but not yet consumed by browser tools). See [[Team-Configuration#Browser Configuration]] for the full config format.
 
-The `BrowserConfig` type and Zod schema:
-
-```typescript
-interface BrowserConfig {
-  readonly allowed_domains?: readonly string[];
-  readonly timeout_ms?: number;  // accepted in schema; not yet used by browser tool calls
-}
-```
+The browser config schema accepts an optional `allowed_domains` string array and an optional `timeout_ms` number. Both fields are validated by Zod at load time.
 
 ## Dependencies
 

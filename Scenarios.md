@@ -666,14 +666,7 @@ sequenceDiagram
    - New row inserted in `memories` table with `team_name: "operations"`, `is_active: 1`
    - Content is chunked and indexed in `memory_chunks` + `memory_chunks_fts`
 
-2. Three days later, a new session starts. The lesson is auto-injected into the system prompt:
-   ```
-   --- Memory ---
-   [IDENTITY]
-     ...
-   [LESSON]
-     [redis-timeout]: Redis connections timeout after 30s under load. Increase pool size to 20.
-   ```
+2. Three days later, a new session starts. The lesson is auto-injected into the system prompt's memory section under `[LESSON]`, making it available in the agent's reasoning context.
 
 3. During this session, the agent investigates a new Redis issue and discovers the original lesson was wrong:
    - Calls `memory_search(query: "redis connection pool")` → returns the `redis-timeout` entry with score 0.92

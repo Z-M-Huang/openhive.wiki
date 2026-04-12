@@ -2,31 +2,19 @@
 
 Teams are created at runtime via the `spawn_team` tool — they are not pre-configured on disk. When a team is spawned, its directory structure is scaffolded under `.run/teams/{name}/` and its `config.yaml` is written there.
 
-```yaml
-# .run/teams/operations/config.yaml  (written by spawn_team at runtime)
-name: operations
-parent: main
-description: "Monitors logs and system health"
+The team manifest (`config.yaml`) is written by `spawn_team` and contains:
 
-# Scope keywords are stored in the SQLite scope_keywords table.
-# They serve as routing hints for list_teams AND learning domain signal for autonomous learning.
-# spawn_team writes initial scope_accepts; update_team can add/remove keywords later.
+| Field | Purpose | Example |
+|---|---|---|
+| `name` | Team identifier | `operations` |
+| `parent` | Parent team in hierarchy | `main` |
+| `description` | Human-readable team purpose | `Monitors logs and system health` |
+| `allowed_tools` | Deny-by-default tool allowlist | `[read, glob, grep, bash, mcp__loggly-mcp__*, operations.*]` |
+| `mcp_servers` | External MCP servers to connect | `[loggly-mcp]` |
+| `provider_profile` | AI provider profile from `providers.yaml` | `default-sonnet` |
+| `maxTurns` | Max tool-use steps per session (default: 50) | `50` |
 
-allowed_tools:                     # deny-by-default allowlist
-  - read
-  - glob
-  - grep
-  - bash
-  - mcp__loggly-mcp__*             # all tools from loggly MCP server
-  - operations.*                   # this team's namespaced plugin tools (still require active skill)
-
-mcp_servers:
-  - loggly-mcp
-
-provider_profile: default-sonnet   # selects from providers.yaml
-
-maxTurns: 50                       # optional, defaults to 50
-```
+Scope keywords are stored separately in the SQLite `scope_keywords` table, not in config.yaml.
 
 **Key constraints:**
 
@@ -39,21 +27,7 @@ maxTurns: 50                       # optional, defaults to 50
 
 ## Runtime Directory Structure
 
-Each team's full directory is scaffolded under `.run/teams/{name}/` when spawned:
-
-```
-.run/teams/operations/              # Team cwd — where the team does its work
-├── config.yaml        # Team manifest (written by spawn_team; write-protected by governance hook)
-├── org-rules/         # Rules that cascade to all child teams
-├── team-rules/        # Rules that apply only to this team (like CLAUDE.md)
-│   └── team-context.md  # Permanent team context from spawn (who you are, what you do)
-├── skills/            # HOW to do things — step-by-step procedure files
-├── plugins/           # Team-local plugin tools — TypeScript tool() definitions
-│   └── {tool_name}.ts # Namespaced as {team_name}.{tool_name}
-└── subagents/         # WHO does things — personality and skill references
-```
-
-The team directory itself is the agent's `cwd`. `additionalDirectories` is empty (`[]`) — the team operates entirely within its own directory tree. The exact workspace path (e.g., `/app/.run/teams/operations/`) is injected into the system prompt so agents know their absolute working directory.
+Each team's directory is scaffolded at `.run/teams/{name}/` and serves as the agent's working directory. It contains: `config.yaml` (team manifest, write-protected by governance), `org-rules/` (cascading rules), `team-rules/` (team-only rules including `team-context.md`), `skills/` (procedure files), `plugins/` (team-local TypeScript tool definitions, namespaced as `{team_name}.{tool_name}`), and `subagents/` (agent identity definitions). The exact workspace path is injected into the system prompt.
 
 ## Plugin Tool State
 
@@ -70,29 +44,17 @@ The session loader consults the `plugin_tools` row before importing the file. De
 
 ## Provider Profiles
 
-AI provider configuration is centrally managed. Teams select from approved profiles — they cannot specify raw API URLs or keys.
+Provider profiles are centrally managed in `/data/config/providers.yaml`:
 
-```yaml
-# /data/config/providers.yaml (admin-managed)
-profiles:
-  default-sonnet:
-    type: api
-    api_url: "https://api.anthropic.com"
-    api_key: "sk-ant-..."              # inline value; use a secrets manager or env substitution
-    model: "claude-sonnet-4-6-20250514"
+| Field | Purpose |
+|---|---|
+| `type` | Authentication method: `api` (direct key) or `oauth` (token-based) |
+| `api_url` | Provider API endpoint (for `api` type) |
+| `api_key` | API key (for `api` type). Use a secrets manager or env substitution in production. |
+| `model` | Model identifier (e.g., `claude-sonnet-4-6-20250514`, `claude-haiku-4-5-20251001`) |
+| `oauth_token_env` | Environment variable name for OAuth token (for `oauth` type) |
 
-  default-haiku:
-    type: api
-    api_url: "https://api.anthropic.com"
-    api_key: "sk-ant-..."
-    model: "claude-haiku-4-5-20251001"
-
-  oauth:
-    type: oauth
-    oauth_token_env: "CLAUDE_CODE_OAUTH_TOKEN"
-```
-
-The session engine resolves the selected profile at spawn time via the AI SDK provider registry. Each profile's `provider` field determines which SDK provider is used (`@ai-sdk/anthropic` or `@ai-sdk/openai`). For OpenAI-compatible proxies, the `openai` provider uses `.chat()` to target the Chat Completions API.
+Each profile's `provider` field determines which AI SDK provider factory is used. Teams select from these approved profiles — they cannot specify raw API URLs or keys.
 
 ---
 
@@ -113,29 +75,7 @@ Each team has exactly two rule directories:
 
 ## Skills and Subagents
 
-Agent identity and capabilities are deliberately separated:
-
-- **Subagents** (`subagents/*.md`) define **WHO** — personality, perspective, skill references
-- **Skills** (`skills/*.md`) define **HOW** — step-by-step procedures for specific tasks
-
-```
-.run/teams/engineering/
-├── subagents/                      # WHO does things
-│   ├── devops.md                   # uses: [deploy, incident-response]
-│   └── reviewer.md                 # uses: [code-review]
-├── skills/                         # HOW to do things
-│   ├── deploy.md
-│   ├── code-review.md
-│   └── incident-response.md
-```
-
-**Design rationale:**
-
-- Change HOW something is done — edit a single skill file
-- Add a new agent — create a subagent.md and reference existing skills
-- Same skill reusable across multiple agents
-- Skills evolve independently with governance controls
-- The orchestrator (team session) can also invoke skills directly, not only through subagents
+Skills and subagents are stored in separate directories under the team root: `subagents/` for agent identity definitions (WHO does the work) and `skills/` for reusable procedures (HOW to do things). The same skill can be referenced by multiple subagents. The orchestrator can also invoke skills directly. For details, see [[Skills]] and [[Subagents]].
 
 Subagent definitions are converted into AI SDK `tool()` definitions by `subagent-factory.ts`. Each invocation runs a `generateText()` call with isolated context — the parent sees only the final result.
 
@@ -172,40 +112,14 @@ Credential values are automatically:
 
 ## Browser Configuration
 
-Teams can be granted browser automation capabilities by adding a `browser:` section to their config.yaml. Browser tools are proxied through the BrowserRelay, which manages a shared @playwright/mcp child process.
+Teams can be granted browser automation capabilities via the BrowserRelay, which manages a shared @playwright/mcp child process. Add a `browser:` section to the team's `config.yaml` to enable browser automation:
 
-```yaml
-# .run/teams/web-scraper/config.yaml
-name: web-scraper
-description: Web scraping and browser automation
-browser:
-  allowed_domains:         # optional — if omitted, all URLs allowed
-    - "*.example.com"
-    - "example.com"
-  timeout_ms: 30000        # optional, default 30000
-mcp_servers:
-  - org
-allowed_tools: ['*']
-provider_profile: default
-maxTurns: 100
-```
+| Field | Required | Default | Purpose |
+|---|---|---|---|
+| `allowed_domains` | No | All public URLs | Restrict navigable URLs (exact match or glob, e.g., `*.example.com`) |
+| `timeout_ms` | No | 30000 | Navigation timeout (accepted in schema, not yet consumed) |
 
-### Gating
-
-Browser tools are gated at two levels:
-
-1. **Gate 1 (MCP registration):** Browser tools only appear when the BrowserRelay is available (i.e., @playwright/mcp is installed). Each tool call additionally checks that the calling team has a `browser:` config — teams without it receive `"browser tools not enabled for this team"`.
-
-2. **Gate 2 (allowed_tools):** The AI SDK's `activeTools` array enforces the team's `allowed_tools` list. Even if a team has `browser:` config, browser tools are excluded from the session unless `allowed_tools` includes them (or uses `*`).
-
-### Domain Allowlist
-
-When `allowed_domains` is specified, `browser_navigate` validates the target URL's hostname against the list before forwarding to the relay:
-
-- Exact match: `example.com` matches `example.com`
-- Glob match: `*.example.com` matches `sub.example.com` (but not `example.com` itself)
-- Private/reserved IPs are always blocked (SSRF protection) regardless of allowlist
-- If `allowed_domains` is omitted or empty, all public URLs are allowed
+Browser tools are gated at two levels: the BrowserRelay must be available (Gate 1), and `allowed_tools` must include browser tools (Gate 2). Private/reserved IPs are always blocked by SSRF protection. See [[Browser-Proxy]] for the full architecture.
 
 ### BrowserRelay Architecture
 
@@ -231,23 +145,12 @@ For the full memory architecture — search pipeline, embedding configuration, s
 
 Teams have three durable stores: **vault**, **memory**, and **files**. Use the following flowchart to decide which store is appropriate for a given piece of data:
 
-```
-Is this data a secret (API key, token, password)?
-  → YES: Vault (is_secret=1). Set by spawn_team or admin. Read via vault_get.
-  → NO: Continue...
-
-Should this appear in the agent's reasoning context (system prompt or search)?
-  → YES: Memory. Use lesson/decision/context (auto-injected) or reference/historical (search-only).
-  → NO: Continue...
-
-Is this machine-consumed operational state (config, progress tracking, cached data)?
-  → YES: Vault (is_secret=0). Read/write via vault_set/vault_get.
-  → NO: Continue...
-
-Is this a file artifact (generated code, reports, exports)?
-  → YES: Files in team workspace (.run/teams/{name}/).
-  → NO: Re-evaluate — it probably fits one of the above.
-```
+| Question | If Yes | Store |
+|---|---|---|
+| Is this a secret (API key, token, password)? | → | Vault (`is_secret=1`). Set by `spawn_team` or admin, read via `vault_get`. |
+| Should this appear in agent reasoning context (prompt or search)? | → | Memory. Use injected types (`identity`, `lesson`, `decision`, `context`) or search-only types (`reference`, `historical`). |
+| Is this machine-consumed operational state (config, progress, cache)? | → | Vault (`is_secret=0`). Read/write via `vault_set`/`vault_get`. |
+| Is this a file artifact (generated code, reports, exports)? | → | Files in team workspace (`.run/teams/{name}/`). |
 
 | Use Case | Store | Why |
 |----------|-------|-----|
@@ -279,6 +182,6 @@ Learning is controlled entirely through triggers — there is no `autonomous_lea
 
 Learning topics are derived from the team's `scope_keywords` — changes to scope keywords automatically affect the next learning cycle without any config update.
 
-**Readiness gates.** Trigger execution is gated at runtime. A team must have `bootstrapped=1`, at least one `scope_keywords` entry, and all required tools in its `allowed_tools` before a learning or reflection trigger will execute. If any gate fails, the trigger fires but the skill exits with a warning. This allows triggers to be created at bootstrap time before the team is fully provisioned. See [[Architecture-Decisions#ADR-35]].
+**Readiness gates** ensure triggers only execute when the team is fully provisioned (`bootstrapped=1`, scope keywords present, required tools in `allowed_tools`). See [[Architecture-Decisions#ADR-35]].
 
-**Timezone.** All schedule triggers (learning, reflection) use the server's local timezone, defaulting to `America/New_York`. Set the `TZ` environment variable to change. Jitter offsets are applied on top of the timezone-adjusted cron time. See [[Architecture-Decisions#ADR-18]].
+For the learning cycle phases, see [[Self-Evolution#Autonomous Learning]]. For trigger engine internals, see [[Triggers#Learning Trigger]].

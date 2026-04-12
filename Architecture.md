@@ -174,66 +174,13 @@ flowchart TD
 
 The data model uses three tiers with distinct mutability and ownership profiles.
 
-### Tier 1 — System rules (baked into Docker image, immutable at runtime)
+**Tier 1** ships the system rules directory (`/app/system-rules/`) containing core agent patterns, main agent identity, SDK capabilities reference, sender trust framework, task workflow, tool guidelines, and system-level skills (learning and reflection cycles). These are bundled at image build time and cannot be changed without rebuilding.
 
-```
-/app/system-rules/                       # Read-only inside container
-├── ethics.md
-├── sdk-capabilities.md
-├── escalation-policy.md
-└── sender-trust.md
-```
+**Tier 2** includes two Docker volume mounts: `/data/config/` (read-only, containing `providers.yaml` and `channels.yaml`) and `/data/rules/` (writable by admin, containing org-level rule markdown files). The config volume cannot be modified by the container.
 
-These rules are bundled at image build time. They cannot be changed without rebuilding the image.
+**Tier 3** is the runtime workspace at `.run/` (named Docker volume). It contains the SQLite database (`openhive.db`), shared cross-team data, automated backups, and per-team directories. Each team directory contains: `config.yaml` (team manifest), `org-rules/` (cascading rules), `team-rules/` (team-only rules, including `team-context.md`), `skills/` (procedure definitions), `plugins/` (team-local TypeScript tool definitions), and `subagents/` (agent identity definitions).
 
-### Tier 2 — Admin config (mounted volumes, read-only or seeded)
-
-```
-/data/config/                            # Docker volume: ./data/config:/data/config:ro
-│   providers.yaml                       # Centrally approved AI provider profiles
-│   channels.yaml                        # Channel adapter configuration (includes trust: section for sender trust policy)
-
-/data/rules/                             # Docker volume: ./data/rules:/data/rules
-│   *.md                                 # Admin org-level rules (seeded, editable by admin)
-```
-
-`/data/config` is mounted read-only; the container cannot modify it. `/data/rules` is writable by admin but not by agents.
-
-### Tier 3 — Runtime workspace (named Docker volume, writable)
-
-```
-.run/                                    # Docker volume: openhive-run:/app/.run
-├── openhive.db                          # SQLite state store (task queues, org tree, memory, dedup, trigger configs)
-├── shared/                              # Cross-team shared data (opt-in)
-├── backups/                             # Automated backup snapshots
-└── teams/
-    ├── engineering/
-    │   ├── config.yaml                  # Team manifest
-    │   ├── org-rules/                   # Cascades to engineering's children
-    │   │   └── code-standards.md
-    │   ├── team-rules/                  # Engineering only (no cascade)
-    │   │   ├── review-process.md
-    │   │   └── team-context.md          # Permanent team context from spawn
-    │   ├── skills/                      # HOW: reusable procedures
-    │   │   ├── deploy.md
-    │   │   ├── code-review.md
-    │   │   └── incident-response.md
-    │   └── subagents/                   # WHO: agent definitions
-    │       ├── devops.md
-    │       └── reviewer.md
-    ├── operations/
-    │   ├── config.yaml
-    │   ├── org-rules/
-    │   ├── team-rules/
-    │   ├── skills/
-    │   └── subagents/
-    └── frontend/
-        ├── config.yaml
-        ├── org-rules/
-        ├── team-rules/
-        ├── skills/
-        └── subagents/
-```
+See [[Team-Configuration#Runtime Directory Structure]] for the per-team layout.
 
 ### Docker Volumes Summary
 
@@ -263,20 +210,7 @@ These rules are bundled at image build time. They cannot be changed without rebu
 
 ### Plugin Tools Table Schema
 
-```sql
-CREATE TABLE plugin_tools (
-  team_name     TEXT    NOT NULL,
-  tool_name     TEXT    NOT NULL,
-  status        TEXT    NOT NULL DEFAULT 'active',  -- active | deprecated | failed_verification | removed
-  source_path   TEXT    NOT NULL,                   -- .run/teams/{name}/plugins/{tool_name}.ts
-  source_hash   TEXT    NOT NULL,                   -- SHA-256 of source file at last verification
-  verification  TEXT    NOT NULL DEFAULT '{}',      -- JSON: {typescript, interface, security} results
-  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
-  updated_at    TEXT    NOT NULL DEFAULT (datetime('now')),
-  verified_at   TEXT,                               -- last successful verification timestamp
-  PRIMARY KEY (team_name, tool_name)
-);
-```
+The `plugin_tools` table tracks lifecycle state and verification results for team-local plugin tools. Each row is keyed by `(team_name, tool_name)` and stores: lifecycle status (`active`, `deprecated`, `failed_verification`, `removed`), source path and SHA-256 hash (for change detection), verification results as JSON (TypeScript, interface, and security scan results), and creation/update/verification timestamps.
 
 ---
 
@@ -287,7 +221,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | Component | ~Lines | Purpose |
 |---|---|---|
 | Channel adapters (WebSocket, Discord) | ~500 | Receive messages, progressive response protocol, notification routing |
-| `sessions/tools/org-tools.ts` | ~350 | 12 org tools as inline AI SDK `tool()` definitions (spawn_team, delegate_task, escalate, etc.) |
+| `sessions/tools/org-tools.ts` | ~350 | 13 tools (10 org + 3 trust management) as inline AI SDK `tool()` definitions (spawn_team, delegate_task, escalate, add_trusted_sender, etc.) |
 | `sessions/tools/vault-tools.ts` | ~100 | 4 vault tools (vault_set, vault_get, vault_list, vault_delete) with write-access separation |
 | `sessions/tools/trigger-tools.ts` | ~180 | 6 trigger tools as inline `tool()` definitions |
 | `sessions/tools/browser-tools.ts` | ~200 | 8 browser tools calling BrowserRelay directly |
@@ -308,7 +242,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | `storage/stores/sender-trust-store.ts` | ~100 | CRUD operations for the sender_trust table |
 | `storage/stores/trust-audit-store.ts` | ~80 | Append-only writes to the trust_audit_log table |
 | `config/trust-policy.ts` | ~60 | Zod schema + loader for trust policy configuration from channels.yaml |
-| Trust tool handlers (3 tools) | ~100 | get_sender_trust, set_sender_trust, list_trust_audit — inline tool definitions |
+| Trust tool handlers (3 tools) | ~100 | add_trusted_sender, revoke_sender_trust, list_trusted_senders — inline tool definitions |
 | System rules: `sender-trust.md` | ~30 | LLM decision framework for sender trust evaluation |
 | Dashboard API routes (`api/routes.ts`) | ~300 | Read-only HTTP endpoints for admin dashboard views |
 | Dashboard static files (`public/`) | — | Static HTML/CSS/JS assets for the dashboard UI |
@@ -319,84 +253,24 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 
 ### Key source files
 
-```
-src/
-├── entrypoint.ts                  # Process entry: uncaught-exception handler, then imports index.ts
-├── index.ts                       # App bootstrap: wire tools, triggers, health, starts main agent
-├── bootstrap-helpers.ts           # Extracted bootstrap utilities (storage, trigger engine, channels)
-├── health.ts                      # GET /health endpoint
-├── channels/
-│   ├── router.ts                  # Routes messages/responses, tracks channelId → adapter ownership
-│   ├── ws-adapter.ts              # WebSocket adapter: progressive protocol (ack/progress/response)
-│   ├── discord-adapter.ts         # Discord.js adapter: message chunking, notification channels
-│   └── trust-gate.ts              # TrustGate: sender trust evaluation + rejection
-├── sessions/
-│   ├── task-consumer.ts           # Polls task queue, spawns sessions, routes notifications
-│   ├── message-handler.ts         # Channel message → AI SDK streamText() → response
-│   ├── ai-engine.ts               # Core session runner: streamText() with tool loop + progress
-│   ├── provider-registry.ts       # Multi-provider registry (Anthropic, OpenAI, etc.)
-│   ├── subagent-factory.ts        # Converts subagent/*.md → AI SDK tool() definitions
-│   ├── prompt-builder.ts          # Assembles system prompt from rules, skills, memory
-│   ├── skill-loader.ts            # Loads skills/*.md and subagents/*.md for a team session
-│   ├── team-registry.ts           # Tracks active team sessions
-│   └── tools/                     # Built-in tools + inline organization tools
-│       ├── read.ts, write.ts, edit.ts, glob.ts, grep.ts, bash.ts  # Built-in file/shell tools
-│       ├── org-tools.ts           # 12 org tools as inline AI SDK tool() definitions
-│       ├── vault-tools.ts         # 4 vault tools (vault_set, vault_get, vault_list, vault_delete)
-│       ├── trigger-tools.ts       # 6 trigger tools as inline tool() definitions
-│       ├── browser-tools.ts       # 8 browser tools calling BrowserRelay directly
-│       ├── web-fetch-tool.ts      # Lightweight HTTP fetch with SSRF guards
-│       ├── browser-proxy.ts       # BrowserRelay: manages @playwright/mcp lifecycle via stdio
-│       ├── url-validator.ts       # SSRF protection + domain allowlist validation
-│       ├── guards.ts              # Shared guard functions (assertCallerIsParent, assertBrowserEnabled)
-│       ├── active-tools.ts        # Extracted resolveActiveTools() utility
-│       └── plugin-loader.ts       # Loads team-local plugins from .run/teams/{name}/plugins/
-├── handlers/
-│   └── tools/                     # Handler logic (preserved): spawn-team, delegate-task,
-│       │                          # query-team, shutdown-team, create-trigger,
-│       │                          # enable-trigger, disable-trigger, list-triggers,
-│       │                          # test-trigger, update-team,
-│       │                          # update-trigger, etc.
-│       ├── get-sender-trust.ts    # Handler: look up sender trust level
-│       ├── set-sender-trust.ts    # Handler: update sender trust level
-│       └── list-trust-audit.ts    # Handler: query trust audit log
-├── triggers/
-│   ├── engine.ts                  # TriggerEngine: per-team handler registry, circuit breaker
-│   ├── dedup.ts                   # SQLite-backed event deduplication
-│   ├── rate-limiter.ts            # Per-source rate limiting
-│   └── handlers/                  # schedule.ts, keyword.ts, message.ts
-├── storage/
-│   ├── database.ts                # better-sqlite3 + Drizzle ORM setup
-│   ├── schema.ts                  # SQLite table definitions (includes memory, topics, and search index tables)
-│   └── stores/                    # OrgStore, TaskQueueStore, TriggerStore, TriggerConfigStore,
-│                                  # LogStore, EscalationStore, MemoryStore, InteractionStore,
-│                                  # SenderTrustStore, TrustAuditStore
-│       ├── sender-trust-store.ts  # CRUD for sender_trust table
-│       └── trust-audit-store.ts   # Append-only writes to trust_audit_log
-├── config/
-│   ├── loader.ts                  # YAML loaders with Zod validation
-│   ├── validation.ts              # Zod schemas for all config files
-│   └── trust-policy.ts            # Zod schema + loader for trust policy from channels.yaml
-├── logging/
-│   ├── logger.ts                  # AppLogger: structured logging with Pino + SQLite dual output
-│   └── credential-scrubber.ts     # scrubSecrets() — scrubs secret values from logs and agent output
-├── secrets/
-│   └── secret-string.ts           # SecretString class: toString() returns [REDACTED]
-├── domain/
-│   ├── types.ts                   # Core types: TriggerConfig, TeamConfig, TriggerState, etc.
-│   ├── interfaces.ts              # Store interfaces: ITriggerConfigStore, ITaskQueueStore, etc.
-│   ├── org-tree.ts                # In-memory org tree with SQLite persistence
-│   ├── errors.ts                  # ConfigError, domain error types, errorMessage() utility
-│   ├── credential-utils.ts       # extractStringCredentials() — centralized credential extraction
-│   └── safe-json.ts              # safeJsonParse<T>() — JSON.parse with error logging
-├── recovery/
-│   └── startup-recovery.ts        # Crash recovery: re-queue pending tasks, clean up orphans
-├── api/
-│   └── routes.ts                  # Dashboard read-only HTTP endpoints
-└── public/                        # Dashboard static HTML/CSS/JS assets
-```
+The source tree is rooted at `src/` with these major areas:
 
-Guards are implemented as inline wrappers inside each tool's `execute()` function -- both built-in tools (read, write, edit, glob, grep, bash) and organization tools (spawn_team, delegate_task, etc.). Shared guard functions in `guards.ts` (e.g., `assertCallerIsParent`, `assertBrowserEnabled`) enforce hierarchy and capability invariants. This replaces the previous SDK hook system with direct enforcement at the tool level.
+| Area | Key Files | Purpose |
+|---|---|---|
+| Entry + bootstrap | `entrypoint.ts`, `index.ts`, `bootstrap-helpers.ts`, `health.ts` | Process setup, wiring, health checks |
+| Channels | `channels/router.ts`, `ws-adapter.ts`, `discord-adapter.ts`, `trust-gate.ts` | Message routing, adapter protocol, sender trust |
+| Sessions | `sessions/task-consumer.ts`, `message-handler.ts`, `ai-engine.ts`, `provider-registry.ts` | Task polling, session management, AI SDK integration |
+| Session support | `sessions/subagent-factory.ts`, `prompt-builder.ts`, `skill-loader.ts`, `team-registry.ts`, `tool-assembler.ts` | Subagent creation, prompt assembly, skill/tool loading |
+| Tools | `sessions/tools/org-tools.ts`, `vault-tools.ts`, `trigger-tools.ts`, `browser-tools.ts`, `web-fetch-tool.ts`, `guards.ts`, `plugin-loader.ts` | Inline tool definitions with security guards |
+| Built-in tools | `sessions/tools/read.ts`, `write.ts`, `edit.ts`, `glob.ts`, `grep.ts`, `bash.ts` | File and shell tools with boundary enforcement |
+| Handlers | `handlers/tools/*.ts` | Handler logic for spawn-team, delegate-task, trust management, etc. |
+| Triggers | `triggers/engine.ts`, `dedup.ts`, `rate-limiter.ts`, `handlers/*.ts` | Trigger engine, dedup, rate limiting |
+| Storage | `storage/database.ts`, `schema.ts`, `stores/*.ts` | SQLite + Drizzle ORM, 15+ tables |
+| Config | `config/loader.ts`, `validation.ts`, `trust-policy.ts` | YAML loaders with Zod validation |
+| Infrastructure | `logging/`, `secrets/`, `domain/`, `recovery/` | Structured logging, credential scrubbing, types, recovery |
+| Dashboard | `api/routes.ts`, `public/` | Read-only HTTP endpoints, static assets |
+
+Guards are implemented as inline wrappers inside each tool's `execute()` function. Shared guard functions in `guards.ts` enforce hierarchy and capability invariants.
 
 ---
 

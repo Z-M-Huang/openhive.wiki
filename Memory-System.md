@@ -82,36 +82,14 @@ graph TB
 
 **Identity vs team-rules:** Team-rules define prescribed identity (set at spawn time via `team-rules/team-context.md`). Memory `identity` entries capture capabilities or scope the agent discovers during operation. If they diverge, team-rules are authoritative for prescribed behavior; memory is authoritative for learned context.
 
-### Lifecycle
+### Injection vs Search-Only
 
-```
-                    +-------------------------------------+
-                    |      INJECTED (budget-capped ~50)     |
-                    |      Type is NEVER changed by budget  |
-                    |                                     |
-  memory_save -->   |  identity -- always first, never dropped |
-                    |  lesson   -- always second            |
-                    |  decision -- newest first, may overflow |
-                    |  context  -- newest first, may overflow |
-                    |                                     |
-                    +-------------------------------------+
-                              | entries beyond budget cap
-                              | are NOT injected but remain
-                              | searchable with original type
-                              v
-                    +-------------------------------------+
-                    |     SEARCH ONLY (no limit)           |
-                    |                                     |
-  memory_save -->   |  reference -- lookup on demand       |
-                    |  historical -- archive of past work  |
-                    |  + overflow decision/context entries  |
-                    |                                     |
-                    +-------------------------------------+
-                              ^
-                              | memory_search(query)
-```
+| Category | Types | Behavior |
+|---|---|---|
+| **Injected** (budget-capped ~50 entries) | `identity` (always first, never dropped), `lesson` (always second), `decision` (newest first, may overflow), `context` (newest first, may overflow) | Auto-included in session system prompt. Type is never changed by budget overflow. |
+| **Search only** (no limit) | `reference`, `historical`, plus overflow `decision`/`context` entries | Accessible on demand via `memory_search` |
 
-Agent explicitly reclassifies entries when appropriate (e.g., `decision` -> `historical` when a decision is superseded). The system never auto-changes types.
+Entries beyond the injection budget cap are not injected but remain searchable with their original type. The agent explicitly reclassifies entries when appropriate (e.g., `decision` → `historical` when superseded). The system never auto-changes types.
 
 ---
 
@@ -139,20 +117,9 @@ Vault data is never injected into the system prompt and is not semantically sear
 
 ### Learning-Originated Entries
 
-When the autonomous learning system stores research findings as memories, it uses a deterministic key format for deduplication:
+When the autonomous learning system stores research findings as memories, it uses a deterministic key format: `learn:{topic_slug}:{claim_hash}` — where `topic_slug` is a kebab-case topic identifier and `claim_hash` is a short hash of the normalized claim for deduplication.
 
-```
-learn:{topic_slug}:{claim_hash}
-```
-
-- `topic_slug` -- kebab-case topic identifier (e.g., `learn:react-server-components:a3f8b2c1`)
-- `claim_hash` -- short hash of the normalized claim, ensuring the same finding is not stored twice
-
-Learning-originated memory content includes a structured confidence tag:
-
-```
-[confidence: high | corroborated: 3 | domains: docs.loggly.com, community.loggly.com, stackoverflow.com | verified: 2026-04-06]
-```
+Each learning-originated memory entry includes a structured confidence tag with four fields: `confidence` (high/medium/low), `corroborated` (number of independent root domains), `domains` (comma-separated list of corroborating domains), and `verified` (ISO date of last verification).
 
 | Tag Field | Values | Meaning |
 |-----------|--------|---------|
@@ -200,15 +167,7 @@ For trivial corrections — typos, formatting, minor clarifications.
 
 ### Flow
 
-```
-memory_save(key, content, type, supersede_reason?)
-  |
-  +-- No existing active entry with this key --> INSERT new entry
-  |
-  +-- Existing active entry found
-       +-- supersede_reason provided --> mark old is_active = 0, INSERT new with supersedes_id + reason
-       +-- no reason provided --> REJECT with error listing current entry
-```
+When `memory_save` is called: if no active entry exists with that key, a new entry is inserted. If an active entry exists and `supersede_reason` is provided, the old entry is marked inactive and a new entry is inserted linked via `supersedes_id`. If an active entry exists but no reason is provided, the call is rejected with an error listing the current entry.
 
 Superseded entries remain searchable for audit trail. The `supersede_reason` often embeds a lesson itself — a supersede that says "we thought X but actually Y because Z" is valuable searchable context.
 
@@ -220,60 +179,32 @@ Superseded entries remain searchable for audit trail. The `supersede_reason` oft
 
 The source of truth for all memory entries.
 
-```sql
-CREATE TABLE memories (
-  id               INTEGER PRIMARY KEY AUTOINCREMENT,
-  team_name        TEXT NOT NULL,
-  key              TEXT NOT NULL,
-  content          TEXT NOT NULL,
-  type             TEXT NOT NULL DEFAULT 'context',  -- identity|lesson|decision|context|reference|historical
-  is_active        INTEGER NOT NULL DEFAULT 1,       -- 0 = superseded/deleted
-  supersedes_id    INTEGER REFERENCES memories(id),  -- what this entry replaced
-  supersede_reason TEXT,                              -- why the old entry was wrong/outdated
-  updated_by       TEXT,                               -- agent/session ID for audit
-  created_at       TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
-);
+| Column | Purpose |
+|---|---|
+| `id` | Auto-incrementing primary key |
+| `team_name` | Owning team (isolation boundary) |
+| `key` | Short identifier for the entry |
+| `content` | Memory content text |
+| `type` | One of: identity, lesson, decision, context, reference, historical (default: context) |
+| `is_active` | 1 = active, 0 = superseded or deleted |
+| `supersedes_id` | Foreign key to the entry this one replaced |
+| `supersede_reason` | Why the old entry was wrong or outdated |
+| `updated_by` | Agent/session ID for audit |
+| `created_at`, `updated_at` | ISO timestamps |
 
-CREATE UNIQUE INDEX idx_active_memory ON memories(team_name, key) WHERE is_active = 1;
-CREATE INDEX idx_memory_history ON memories(team_name, key, created_at DESC);
-CREATE INDEX idx_memory_injection ON memories(team_name, type, is_active) WHERE is_active = 1;
-```
-
-The partial unique index `idx_active_memory` enforces one active entry per key per team without preventing superseded/deleted rows from retaining the same key.
+Key indexes: a partial unique index enforces one active entry per key per team. A history index supports supersede chain queries. An injection index supports the budget-capped prompt injection query.
 
 ### Search Index Tables
 
-These tables are derived from `memories.content`. Chunk re-indexing is triggered on INSERT/UPDATE to `memories` — the application splits content into ~400-token chunks with 80-token overlap at paragraph boundaries, writes to `memory_chunks`, and updates `memory_chunks_fts`.
+These tables are derived from `memories.content`. When a memory is inserted or updated, the application splits content into ~400-token chunks with 80-token overlap at paragraph boundaries.
 
-```sql
-CREATE TABLE memory_chunks (
-  id               INTEGER PRIMARY KEY AUTOINCREMENT,
-  memory_id        INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
-  team_name        TEXT NOT NULL,
-  chunk_content    TEXT NOT NULL,
-  chunk_index      INTEGER NOT NULL,
-  content_hash     TEXT NOT NULL,             -- SHA-256 of chunk_content; FK to embedding_cache
-  created_at       TEXT NOT NULL DEFAULT (datetime('now'))
-);
+| Table | Purpose |
+|---|---|
+| `memory_chunks` | Stores content chunks with memory_id reference, team_name, chunk content, chunk index, and content hash (SHA-256) |
+| `memory_chunks_fts` | FTS5 virtual table over `memory_chunks` for full-text keyword search |
+| `embedding_cache` | Stores pre-computed embeddings keyed by content hash, with model name and timestamp |
 
-CREATE INDEX idx_chunks_by_memory ON memory_chunks(memory_id);
-CREATE INDEX idx_chunks_by_team ON memory_chunks(team_name);
-CREATE INDEX idx_chunks_by_hash ON memory_chunks(content_hash);
-
-CREATE VIRTUAL TABLE memory_chunks_fts USING fts5(
-  chunk_content,
-  content='memory_chunks',
-  content_rowid='id'
-);
-
-CREATE TABLE embedding_cache (
-  content_hash     TEXT PRIMARY KEY,
-  embedding        BLOB NOT NULL,
-  model            TEXT NOT NULL,
-  created_at       TEXT NOT NULL DEFAULT (datetime('now'))
-);
-```
+Indexed by: memory_id (for cascading deletes), team_name (for isolation), and content_hash (for embedding lookups).
 
 ### Cleanup on Team Shutdown
 
@@ -285,41 +216,11 @@ When `shutdown_team` is called, all rows in `memories`, `memory_chunks`, and rel
 
 ### Prompt Assembly
 
-`buildMemorySection()` (`memory-loader.ts`) queries the `memories` table for active injected types, ordered by priority:
-
-```sql
-SELECT key, content, type FROM memories
-WHERE team_name = ? AND is_active = 1
-  AND type IN ('identity', 'lesson', 'decision', 'context')
-ORDER BY
-  CASE type
-    WHEN 'identity' THEN 1
-    WHEN 'lesson' THEN 2
-    WHEN 'decision' THEN 3
-    WHEN 'context' THEN 4
-  END,
-  updated_at DESC
-LIMIT 50;
-```
+`buildMemorySection()` (`memory-loader.ts`) queries the `memories` table for active injected types, ordered by priority: `identity` first, then `lesson`, then `decision` (newest first), then `context` (newest first), limited to 50 entries.
 
 ### Injection Format
 
-Injected into the dynamic suffix of the system prompt in structured blocks:
-
-```
---- Memory ---
-[IDENTITY]
-  [team-scope]: I am the operations team, responsible for monitoring and incident response.
-
-[LESSON]
-  [friday-deploy]: Never deploy on Fridays — caused incident #42.
-
-[DECISION]
-  [auth-approach]: JWT with 1h expiry + refresh tokens. Supersedes 24h expiry per security audit.
-
-[CONTEXT]
-  [current-migration]: v4 migration in progress, auth service is next.
-```
+Injected memories appear in the system prompt's dynamic suffix as structured blocks grouped by type — each entry shown with its type label and key, e.g., `[IDENTITY] [team-scope]: I am the operations team...`. The ordering matches the injection priority: identity, lesson, decision, context.
 
 ### Budget
 
@@ -441,21 +342,7 @@ Search team memory using hybrid FTS5 + vector similarity.
 | `query` | `string` | yes | — | Natural language search query |
 | `max_results` | `number` | no | `5` | Maximum number of results to return |
 
-**Return shape:**
-
-```typescript
-{
-  results: Array<{
-    key: string;          // memory key
-    snippet: string;      // matching text fragment (~400 tokens)
-    score: number;        // combined relevance score (0-1)
-    type: string;         // memory type
-    is_active: boolean;   // false if superseded
-    source: "hybrid" | "keyword";
-  }>;
-  search_mode: "hybrid" | "keyword_only";
-}
-```
+**Return shape:** An array of result objects, each containing: `key`, `snippet` (~400-token matching text fragment), `score` (combined relevance 0-1), `type`, `is_active` (false if superseded), and `source` (`hybrid` or `keyword`). The response also includes a `search_mode` field indicating whether hybrid or keyword-only search was used.
 
 Scoped to calling team's data only. Returns active + superseded entries (superseded entries marked as such). Deleted entries are excluded.
 
@@ -473,34 +360,7 @@ Returns all active entries, optionally filtered by type. Useful for reviewing cu
 
 ## Configuration
 
-The embedding provider is configured through the team's `config.yaml` with a reference to a profile in `providers.yaml`.
-
-**Config key:** `memory.embedding_provider_profile` — references a profile name from `/data/config/providers.yaml`. The profile owns the embedding model — there is no separate `embedding_model` key in config.yaml.
-
-```yaml
-# .run/teams/operations/config.yaml
-name: operations
-provider_profile: default
-memory:
-  embedding_provider_profile: openai-embed
-```
-
-```yaml
-# /data/config/providers.yaml
-profiles:
-  default:
-    type: api
-    provider: anthropic
-    api_key: sk-ant-...
-    model: claude-sonnet-4-6-20250514
-  openai-embed:
-    type: api
-    provider: openai
-    api_key: sk-...
-    model: text-embedding-3-small
-```
-
-The profile's `model` field (`validation.ts:38-46` ProviderProfileSchema) determines which embedding model is used. No additional configuration is needed — the profile encapsulates provider, API key, and model.
+The embedding provider is configured via `memory.embedding_provider_profile` in the team's `config.yaml`, referencing a profile name from `/data/config/providers.yaml`. The referenced profile must use an OpenAI-compatible provider (`provider: openai`) since Anthropic models do not support embeddings. The profile's `model` field determines which embedding model is used (e.g., `text-embedding-3-small`). No additional configuration is needed — the profile encapsulates provider, API key, and model. See [[Team-Configuration#Provider Profiles]] for the full providers.yaml format.
 
 ### Failure Modes
 

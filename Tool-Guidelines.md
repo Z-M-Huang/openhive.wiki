@@ -74,6 +74,30 @@ When creating a new skill or trigger, search the Vercel skills ecosystem first: 
 
 For the full adoption flow and trust signals, see [[Skill-Repository]].
 
+### Plugin Tools
+
+Plugin tools are team-local TypeScript tools registered at runtime. They provide executable logic (API calls, data parsing) that skills orchestrate.
+
+**Registration:** Call `register_plugin_tool` with a `tool_name` and `source_code`. Returns success with the tool object, or failure with a diagnostic message.
+
+**Naming rules:**
+- `snake_case` only (e.g., `fetch_logs`, `classify_entries`)
+- No reserved names — built-in tool names (`spawn_team`, `delegate_task`, `vault_set`, etc.) are rejected
+
+**Security:**
+- Source code is scanned for forbidden patterns (shell injection, dynamic code evaluation, unsandboxed network requests)
+- Secret detection via regex + entropy analysis rejects hardcoded credentials
+- Tools that fail the security scan are not registered
+
+**Namespace:**
+- At runtime, plugin tools are namespaced as `{teamName}.{toolName}` (e.g., `engineering.fetch_logs`)
+- `allowed_tools` must reference the namespaced key (`engineering.fetch_logs` or `engineering.*`); bare `fetch_logs` does not match
+
+**Skills integration:**
+- Declare required plugin tools in the skill's `## Required Tools` section
+- Only tools listed in `## Required Tools` are candidates for loading into the session when the skill is active
+- See [[Skills#Skill + Plugin Workflow]] for the full creation workflow
+
 ### Communication Patterns
 
 - **Parent to child:** `delegate_task()`, `query_team()`, `send_message()`

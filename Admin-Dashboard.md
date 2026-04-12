@@ -70,7 +70,7 @@ All endpoints are mounted under `/api/v1`. Responses are JSON. The API is read-o
 
 **Query patterns:** Pagination uses `limit` + `offset`. Filtering uses query parameters. All endpoints return `{ data, total?, error? }` envelopes.
 
-**Future:** `/api/v1/trust/audit` (GET) -- trust audit log with `since`, `decision`, `limit` filters. Deferred until the trust model ships.
+| `/api/v1/trust/audit` | GET | Trust audit log (`since`, `decision`, `limit` filters) |
 
 ### Plugin Tool Management Endpoints
 
@@ -86,47 +86,7 @@ Plugin tool lifecycle and security audit endpoints:
 
 `/api/v1/tools` and `/api/v1/tools/:team/:name` read lifecycle state and verification summaries from the SQLite `plugin_tools` table, then join source code from `.run/teams/{team}/plugins/{name}.ts`. `deprecate` updates the SQLite row to `deprecated`; `remove` deletes the file and archives the metadata row (status set to `removed`, row preserved for audit trail).
 
-**Tool listing response:**
-```json
-{
-  "data": [
-    {
-      "team": "engineering",
-      "name": "deploy_service",
-      "namespaced_name": "engineering.deploy_service",
-      "file": ".run/teams/engineering/plugins/deploy_service.ts",
-      "status": "active",
-      "verification": { "typescript": true, "security_scan": true },
-      "created_at": "2026-04-08T20:00:00Z",
-      "last_verified_at": "2026-04-08T20:00:00Z",
-      "invocations_24h": 42
-    }
-  ],
-  "total": 15
-}
-```
-
-**Tool detail response:**
-```json
-{
-  "data": {
-    "team": "engineering",
-    "name": "deploy_service",
-    "status": "active",
-    "source_code": "// TypeScript tool() definition...",
-    "verification": {
-      "typescript": { "valid": true, "errors": [] },
-      "interface": { "hasDescription": true, "hasParameters": true, "hasExecute": true },
-      "security": { "forbiddenPatterns": [], "detectedSecrets": [], "passed": true }
-    },
-    "skills_using": ["deploy", "release"],
-    "invocations_24h": 42,
-    "last_invocation": "2026-04-08T21:30:00Z"
-  }
-}
-```
-
-In both responses, `status` and `verification` come from persisted SQLite metadata; `source_code` comes from the plugin file on disk.
+**Tool listing response** returns an array of tool objects, each containing the team name, tool name, namespaced name, file path, lifecycle status, verification summary, creation/verification timestamps, and 24-hour invocation count. **Tool detail response** extends the listing fields with the full source code, granular verification results (TypeScript validity, interface compliance, security scan findings), the list of skills that declare the tool, and the last invocation timestamp. In both responses, `status` and `verification` come from persisted SQLite metadata; `source_code` (in detail responses) comes from the plugin file on disk.
 
 **Vault API security note:** The `/api/v1/vault` and `/api/v1/vault/:team/:key` endpoints NEVER return the `value` field for entries where `is_secret=1`. Not even masked. The response includes `key`, `is_secret`, `updated_by`, `created_at`, and `updated_at` -- but the value is omitted entirely. This matches the `vault_list` tool behavior (see [[Organization-Tools]]).
 
@@ -196,10 +156,10 @@ View and manage trigger state machines.
 Message flow and topic lifecycle.
 
 - Inbound and outbound messages with timestamps
-- Topic states (open, resolved, stale) with filter
+- Topic states (active, idle, done) with filter
 - Channel activity breakdown (WebSocket, Discord)
 
-**Future:** Trust Audit Viewer for the `trust_audit_log` table. Deferred until the trust model ships.
+The Trust Audit Viewer for the `trust_audit_log` table is accessible via `/api/v1/trust/audit`.
 
 ### 8. Vault Browser
 
@@ -261,31 +221,7 @@ View and manage team-local plugin tools.
 
 ## Frontend File Structure
 
-```
-public/
-  index.html                   # SPA shell with nav
-  css/dashboard.css            # Single stylesheet, CSS custom properties
-  js/
-    app.js                     # Hash router, nav, shared utilities
-    views/
-      health.js                # System Health Overview
-      org-tree.js              # Live Org Tree
-      tasks.js                 # Task Queue Dashboard with filters
-      logs.js                  # Log Viewer with filters
-      memories.js              # Memory Browser with supersede chains
-      triggers.js              # Trigger Manager (enable/disable)
-      conversations.js         # Conversation History
-      vault-browser.js         # Vault Browser (secret values never shown)
-      learning.js              # Learning Status (journal + topic coverage)
-      plugin-tools.js          # Plugin Tools Manager (list, detail, lifecycle)
-    components/
-      table.js                 # Reusable sortable/filterable table
-      tree.js                  # Tree renderer for org hierarchy
-      filters.js               # Filter bar component
-      toast.js                 # Toast notifications
-```
-
-Hash-based routing (`#/health`, `#/tasks`, etc.) -- no server-side routing required. Each view module exports a `render(container)` function called by the router.
+The frontend follows a single-page architecture rooted in `public/`. The SPA shell (`index.html`) loads a single stylesheet and a hash-based router (`app.js`). Ten view modules (`health.js`, `org-tree.js`, `tasks.js`, `logs.js`, `memories.js`, `triggers.js`, `conversations.js`, `vault.js`, `learning.js`, `plugin-tools.js`) each export a `render(container)` function called by the router. Shared components include a sortable table, tree renderer, filter bar, and toast notifications. Hash-based routing (`#/health`, `#/tasks`, etc.) means no server-side routing is required.
 
 ---
 

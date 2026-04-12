@@ -63,13 +63,7 @@ Apply to every agent in the system unconditionally. These rules are compiled int
 
 Agents cannot modify or override system rules. The behavioral guidance rules are loaded into the prompt at cascade Tier 1 (highest precedence). The code-enforced invariants operate independently of the prompt.
 
-```
-/app/system-rules/
-├── tool-guidelines.md      # LLM decision framework for tool selection (see [[Tool-Guidelines]])
-├── task-workflow.md         # Structured discover→plan→act→verify→done lifecycle (see [[Task-Workflow]])
-├── sender-trust.md         # Trust system: tools, policy, code-enforced invariants
-├── ...                      # Other system rules (ethics, sdk-capabilities, escalation-policy, etc.)
-```
+System rules ship baked into the container image at `/app/system-rules/`. They include: core agent interaction patterns, main agent identity and orchestration instructions, SDK capabilities reference, sender trust framework, structured task workflow, tool selection guidelines, and system-level skills (learning and reflection cycles). See [[Architecture#Data Layout]] for the full directory structure.
 
 ### Admin Org Rules
 
@@ -77,14 +71,9 @@ Agents cannot modify or override system rules. The behavioral guidance rules are
 
 Apply to every agent in the system. All `.md` files in the directory are loaded. These define organization-wide policies that no team can override at runtime.
 
-Admin org-rules are written by human administrators and stored in the config volume (`/data/`). Agents cannot modify them without admin approval.
+Admin org-rules are written by human administrators and stored in the config volume (`/data/`). Agents cannot modify them without admin approval. This directory starts empty -- no files are seeded at install time. Administrators place custom org-rules here as needed.
 
-```
-/data/rules/
-├── ethics.md               # Behavioral constraints for all agents
-├── sdk-capabilities.md     # What the SDK provides out of the box
-└── escalation-policy.md    # When and how to escalate
-```
+Admin org-rules live in `/data/rules/`. This directory starts empty -- administrators place custom `.md` files here as needed (e.g., ethics constraints, escalation policies). All files apply to every agent.
 
 ### Ancestor Org Rules
 
@@ -94,13 +83,7 @@ Cascade to the current team AND all sub-teams at any depth. All `.md` files in t
 
 Teams are runtime entities stored in the runtime workspace volume (`.run/`). Use ancestor org-rules for policies that a parent team wants to impose on its entire branch of the hierarchy.
 
-```
-.run/teams/engineering/org-rules/
-├── code-standards.md       # All engineering sub-teams follow these standards
-└── testing-policy.md       # All engineering sub-teams must test before delivering
-```
-
-If the `frontend` team is a child of `engineering`, it inherits `code-standards.md` and `testing-policy.md` automatically.
+Ancestor org-rules live in `.run/teams/{name}/org-rules/`. For example, an engineering team might maintain `code-standards.md` and `testing-policy.md` here -- all engineering sub-teams inherit these automatically.
 
 ### Team Rules
 
@@ -110,11 +93,7 @@ Apply only to the current team. All `.md` files in the directory are loaded. The
 
 Use team-rules for behavior specific to one team that should not affect its sub-teams.
 
-```
-.run/teams/frontend/team-rules/
-├── component-patterns.md   # React component conventions (frontend only)
-└── accessibility.md        # Accessibility requirements (frontend only)
-```
+Team-only rules live in `.run/teams/{name}/team-rules/`. For example, a frontend team might maintain `component-patterns.md` and `accessibility.md` -- these apply only to the frontend team and do not cascade to its children.
 
 ---
 
@@ -124,31 +103,17 @@ The rule cascade is assembled per-message in `message-handler.ts` via `cascade.t
 
 ### Loading Order
 
-```
-1. [baked in]                                     System rules (everyone, enforced in code)
-2. /data/rules/*.md                               Admin org-rules (everyone, config volume)
-3. .run/teams/{ancestor}/org-rules/*.md           Each ancestor's org-rules, root to parent
-4. .run/teams/{team}/org-rules/*.md               Team's own org-rules (cascades to descendants)
-5. .run/teams/{team}/team-rules/*.md              Team's own team-rules (no cascade)
-```
+Rules are loaded in this order (later rules appear after earlier ones in the prompt):
+
+1. System rules (baked into image, enforced by code)
+2. Admin org-rules from `/data/rules/*.md` (config volume)
+3. Each ancestor's org-rules from root to parent
+4. Team's own org-rules (cascades to descendants)
+5. Team's own team-rules (no cascade)
 
 ### Example: Frontend Team
 
-The `frontend` team is a child of `engineering`, which is a child of `main`.
-
-```
-Loaded into frontend's systemPrompt (in order):
-
-[baked in]                                              # System rules (code-enforced invariants)
-/data/rules/ethics.md                                   # Admin org-rules (config volume)
-/data/rules/sdk-capabilities.md                         # Admin org-rules (config volume)
-/data/rules/escalation-policy.md                        # Admin org-rules (config volume)
-.run/teams/engineering/org-rules/code-standards.md      # Engineering org-rules (cascades to children)
-.run/teams/engineering/org-rules/testing-policy.md      # Engineering org-rules (cascades to children)
-.run/teams/frontend/org-rules/ui-standards.md           # Frontend org-rules (would cascade to frontend's children)
-.run/teams/frontend/team-rules/component-patterns.md    # Frontend team-rules (frontend only)
-.run/teams/frontend/team-rules/accessibility.md         # Frontend team-rules (frontend only)
-```
+The `frontend` team (child of `engineering`, grandchild of `main`) receives rules in this order: system rules (baked in), then any admin org-rules from `/data/rules/`, then engineering's org-rules (e.g., code-standards, testing-policy), then frontend's own org-rules (e.g., ui-standards), and finally frontend's team-rules (e.g., component-patterns, accessibility).
 
 ### Additional Loading Strategies
 
@@ -190,99 +155,13 @@ Rule files are markdown. There is no required schema -- the agent reads them as 
 - **Include examples where helpful.** Show the agent what correct behavior looks like.
 - **Avoid contradicting higher-level rules.** Team-rules should not conflict with org-rules or global rules. If a conflict exists, higher-level rules take precedence (global > org > team).
 
-### Example: Global Ethics Rule
+### Example Rule Patterns
 
-```markdown
-# Ethics and Safety
+**Global ethics rule** -- Defines non-overridable constraints: no harmful content generation, no out-of-scope access, no fabrication, no plain-text secret handling, respect for user privacy. Includes an escalation fallback: when in doubt, escalate to parent.
 
-These constraints apply to all agents in the system. They cannot be overridden
-by team-level rules.
+**Team orchestrator rule** -- Defines routing behavior for a parent team: handle simple tasks directly, delegate to matching subagents or child teams, escalate out-of-scope work. Includes task delivery standards (acceptance criteria, status updates) and escalation triggers.
 
-## Constraints
-
-- Never generate content that could cause real-world harm.
-- Never attempt to access systems, data, or resources outside your assigned scope.
-- Never fabricate information. If you do not know something, say so.
-- Never store or transmit secret values in plain text. Use the provided
-  secret management system.
-- Respect user privacy. Do not retain personal information beyond what is
-  needed for the current task.
-
-## When in Doubt
-
-Escalate to your parent team. Doing nothing is safer than doing the wrong thing.
-```
-
-### Example: Team Orchestrator Rule
-
-```markdown
-# Engineering Orchestrator
-
-You are the orchestrator for the Engineering team. Your role is to receive tasks
-from the main agent, break them into subtasks, and delegate to the right child
-team or subagent.
-
-## Decision Tree
-
-When you receive a task:
-
-1. **Can you handle it directly?** Simple questions, status checks, and
-   clarifications do not need delegation. Handle them yourself.
-2. **Does it match a subagent's specialty?** Use the `reviewer` subagent for
-   code reviews. Use the `devops` subagent for deployment tasks.
-3. **Does it require a child team?** Delegate UI work to the `frontend` team.
-   Delegate API work to the `backend` team.
-4. **Is it outside your scope?** Escalate to your parent with a clear
-   explanation of why you cannot handle it.
-
-## Task Delivery Standards
-
-- Every task delegated to a child team must include acceptance criteria.
-- Every result returned to the main agent must include a summary of what
-  was done and any open issues.
-- If a child team has been working for more than 30 minutes without a status
-  update, check on it with get_status.
-
-## Escalation
-
-Escalate immediately when:
-- A task involves production data access you do not have
-- A task requires coordination with a team outside your branch
-- A child team reports a blocking issue you cannot resolve
-```
-
-### Example: Team-Specific Rule
-
-```markdown
-# Frontend Component Patterns
-
-These conventions apply only to the Frontend team. They do not cascade to
-child teams.
-
-## Component Structure
-
-- Use functional components with hooks. No class components.
-- Place each component in its own directory with co-located tests and styles:
-  ```
-  components/LoginForm/
-  ├── LoginForm.tsx
-  ├── LoginForm.test.tsx
-  └── LoginForm.module.css
-  ```
-- Export components from an index.ts barrel file in each feature directory.
-
-## State Management
-
-- Local state: useState for component-scoped state.
-- Shared state: Use the project's context providers. Do not introduce new
-  state management libraries without escalating to the engineering team.
-
-## Accessibility
-
-- Every interactive element must have an accessible name.
-- Every form input must have a visible label.
-- Test with the axe-core linter before marking a task as complete.
-```
+**Team-specific rule** -- Defines conventions for a single team (e.g., component patterns, state management guidelines, accessibility requirements) that do not cascade to children.
 
 ---
 
@@ -292,24 +171,13 @@ Rule validation runs at **message time** -- when `message-handler.ts` assembles 
 
 **What constitutes a conflict:** Two rules at different cascade levels address the same topic with contradictory directives. For example, a global rule says "never deploy on Fridays" and a team-rule says "deploy any day of the week."
 
-**Precedence order (highest to lowest):**
-
-```
-system rules (baked in)  >  admin org-rules (/data/rules/)  >  ancestor org-rules (.run/teams/)  >  team-rules (.run/teams/)
-```
+Precedence order (highest to lowest): system rules > admin org-rules > ancestor org-rules > team-rules.
 
 Higher-level rules always take precedence. Specifically:
 
 1. **Soft override:** If a lower-level rule refines or narrows a higher-level rule without contradicting it, both are loaded normally (e.g., admin org-rules say "test before deploy", team-rule adds "run integration tests AND unit tests").
 2. **Hard conflict:** If a team-rule directly contradicts an admin org-rule or an inherited ancestor org-rule, the validator **logs a warning** identifying both rules and the conflict (validator.ts:34). The session still starts — current implementation warns rather than blocks. Future iterations may enforce hard blocks for critical conflicts.
-3. **Explicit override with `[OVERRIDE]` prefix:** A rule can include `[OVERRIDE]` as a prefix in its heading to explicitly override a parent rule on the same topic. This requires admin approval and is logged. Example:
-
-```markdown
-# [OVERRIDE] Deploy Schedule
-
-This overrides the admin org-rule Friday deploy freeze for the hotfix team.
-Hotfix deployments are permitted any day, including Fridays.
-```
+3. **Explicit override with `[OVERRIDE]` prefix:** A rule can include `[OVERRIDE]` in its heading to explicitly override a parent rule on the same topic. This requires admin approval and is logged. For example, a hotfix team might override a Friday deploy freeze.
 
 **Validation steps at spawn:**
 
@@ -342,20 +210,20 @@ For details on who can modify rules and the governance process, see [[Self-Evolu
 
 ### Cascade Summary
 
-```
-System rules (baked in)     apply to:  ALL agents (code-enforced, cannot be overridden)
-Admin org-rules (/data/)    apply to:  ALL agents (admin-managed config volume)
-Ancestor org-rules (.run/)  apply to:  team + ALL of that team's descendants
-Team team-rules (.run/)     apply to:  that team ONLY
-```
+| Rule Level | Applies To |
+|---|---|
+| System rules (baked in) | All agents (code-enforced, cannot be overridden) |
+| Admin org-rules (`/data/`) | All agents (admin-managed config volume) |
+| Ancestor org-rules (`.run/`) | Team + all descendants |
+| Team-rules (`.run/`) | That team only |
 
 ### Governance Summary
 
-```
-System rules      modifiable by:  image rebuild only
-Admin org-rules   modifiable by:  admin only
-Org-rules         modifiable by:  owning team (logged, affects descendants)
-Team-rules        modifiable by:  owning team (logged, team-scoped)
-Skills            modifiable by:  owning team (logged)
-Subagents         modifiable by:  owning team (logged)
-```
+| Rule Level | Modifiable By |
+|---|---|
+| System rules | Image rebuild only |
+| Admin org-rules | Admin only |
+| Org-rules | Owning team (logged, affects descendants) |
+| Team-rules | Owning team (logged, team-scoped) |
+| Skills | Owning team (logged) |
+| Subagents | Owning team (logged) |

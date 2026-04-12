@@ -55,17 +55,13 @@ Self-evolution begins at team creation. When a team is spawned, it runs a bootst
 
 ## Evolution Flow
 
-```
-1. DETECT    Agent encounters a problem or inefficiency
-                |
-2. PROPOSE   Agent drafts a specific change (before/after)
-                |
-3. VALIDATE  Governance hooks check authorization and scope
-                |
-4. APPLY     If approved, the change is written to the rule file
-                |
-5. MONITOR   Agent observes outcomes; reverts if results are worse
-```
+| Phase | Action |
+|---|---|
+| **Detect** | Agent encounters a problem or inefficiency during normal work |
+| **Propose** | Agent drafts a specific change: which file, current content, proposed content, and rationale |
+| **Validate** | Tool guards check authorization and scope (see [[#Governance Validation Layers]]) |
+| **Apply** | If approved, the change is written via the standard Edit tool with audit logging |
+| **Monitor** | Agent observes outcomes; reverts and logs via memory if results degrade |
 
 ### Step Details
 
@@ -114,90 +110,7 @@ The following is an example of the `sdk-capabilities.md` global rule. Its purpos
 
 This rule lives at `/app/system-rules/sdk-capabilities.md` (baked into image) and is loaded into every agent's `systemPrompt`.
 
-```markdown
-# SDK Capabilities Reference
-
-This documents the tools and features available to you through the Claude Agent
-SDK. Do not build custom solutions for problems these features already solve.
-
-## Built-in Tools
-
-You have access to these tools depending on your team's allowed_tools list:
-
-| Tool | Purpose |
-|---|---|
-| Read | Read file contents. Supports text, images, PDFs. |
-| Write | Create or overwrite a file. |
-| Edit | Make targeted string replacements in a file. Preferred over Write for modifications. |
-| Glob | Find files by name pattern. Fast, works at any codebase size. |
-| Grep | Search file contents by regex. Supports filtering by file type or glob. |
-| Bash | Execute shell commands. Output is captured and returned. |
-
-## Subagents
-
-You can delegate focused subtasks to your subagents. Subagents run within your
-session -- they are instant and share your tool access. Use them for tasks that
-benefit from a specialized perspective.
-
-To invoke a subagent, describe the task and specify which agent should handle it.
-The SDK routes it automatically based on the agents configured for your session.
-
-## Tools
-
-Your session has access to organization tools, trigger tools, browser tools,
-and any external MCP servers listed in your team config. You can discover
-available tools by examining your tool list at the start of a session.
-
-Do NOT attempt to:
-- Access tools not in your `allowed_tools` config
-- Connect to servers or services not authorized for your team
-- Use tools assigned to other teams
-
-## File System
-
-Your working directory (cwd) is set by the system. You can read and write files
-within your directory. Attempting to access files outside your directory will
-be blocked by enforcement hooks.
-
-Key directories:
-- Your team directory: where you do your work (cwd)
-- Your memory: persistent entries in SQLite that survive session restarts (via memory_save/memory_search tools)
-- Shared directory: .run/shared/ for cross-team file exchange
-
-## Session Lifecycle
-
-Your session is managed by the organization tools. You do not need to
-manage your own lifecycle. Specifically:
-
-- You are spawned when work arrives for your team
-- You process tasks from your queue
-- You are shut down after an idle timeout
-- A fresh session is created for the next task
-
-Do NOT attempt to:
-- Prevent your own shutdown
-- Spawn other team sessions directly (use delegate_task tool)
-- Persist state in memory variables (use files -- your session is disposable)
-
-## Communication
-
-Use these organization tools for communication:
-- delegate_task: Send work to a child team
-- escalate: Send an issue to your parent
-- send_message: Direct message to parent or child
-- get_status: Check on your child teams
-
-All communication goes through the org tree. You cannot message teams that are
-not your direct parent or children.
-
-## What You Do NOT Have
-
-- No internet access unless an MCP server provides it
-- No ability to install packages or modify the system
-- No access to other teams' directories, secrets, or rules
-- No ability to modify global rules
-- No persistent memory between sessions except through SQLite memory entries
-```
+This rule documents the tools and features available through the AI SDK — built-in tools, subagents, organization tools, file system boundaries, session lifecycle, and communication patterns. It prevents agents from reinventing built-in features. For the actual tool definitions and capabilities, see [[Organization-Tools]], [[Skills]], and [[SDK-Integration]].
 
 ---
 
@@ -211,19 +124,14 @@ Learning runs as a triggered task on the team's schedule. The parent creates and
 
 Each learning cycle follows a fixed sequence:
 
-```
-1. JOURNAL READ      Read the vault journal to recall prior learning state
-                        |
-2. TOPIC ANALYSIS    Identify knowledge gaps from recent tasks and current skills
-                        |
-3. WEB DISCOVERY     Search external sources for relevant new information
-                        |
-4. VALIDATION        Cross-reference findings against multiple sources
-                        |
-5. STORAGE           Store validated knowledge as memory entries
-                        |
-6. JOURNAL UPDATE    Write cycle results to the vault journal (topics explored, findings, next priorities)
-```
+| Phase | Purpose |
+|---|---|
+| **Journal Read** | Load prior learning state from vault to build on previous cycles |
+| **Topic Analysis** | Identify knowledge gaps from recent tasks and current skills |
+| **Web Discovery** | Search external sources scoped to the team's domain |
+| **Validation** | Cross-reference findings against multiple independent sources |
+| **Storage** | Persist validated findings as typed memory entries |
+| **Journal Update** | Record topics explored, findings, deprioritized sources, next priorities |
 
 **Duration checkpoints:** Elapsed time is checked before each Phase 2 topic iteration and each Phase 3 URL fetch. If `max_duration_minutes` (default 30) is exceeded, the in-progress operation completes, then the cycle skips to Phase 6 (JOURNAL UPDATE) to persist state and exits gracefully. A session at 29:50 starting a fetch will complete that fetch, write the journal, and then exit — total elapsed time may slightly exceed the budget.
 
@@ -271,19 +179,14 @@ Self-reflection is a scheduled introspective mechanism. Where learning looks out
 
 ### 6-Phase Reflection Cycle
 
-```
-1. JOURNAL READ      Load reflection journal from vault
-                       |
-2. EVIDENCE GATHER   Query completed tasks for outcome patterns
-                       |
-3. DIAGNOSE          Identify single highest-impact issue
-                       |
-4. PROPOSE           Draft ONE skill/rule change (before/after)
-                       |
-5. APPLY             Apply via evolution flow (governance enforced)
-                       |
-6. JOURNAL UPDATE    Record diagnosis, proposal, outcome, next focus
-```
+| Phase | Purpose |
+|---|---|
+| **Journal Read** | Load reflection journal from vault |
+| **Evidence Gather** | Query completed tasks via `list_completed_tasks` for outcome patterns |
+| **Diagnose** | Identify the single highest-impact issue |
+| **Propose** | Draft one skill or rule change (before/after) |
+| **Apply** | Apply via the evolution flow with governance enforcement |
+| **Journal Update** | Record diagnosis, proposal, outcome, and next focus |
 
 **One change per cycle.** At most one modification per session. Changes target accuracy or efficiency only. Cooldown: after applying a change, no further reflection-originated changes until the next cycle.
 

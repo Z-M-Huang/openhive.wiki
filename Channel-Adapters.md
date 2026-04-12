@@ -40,50 +40,24 @@ sequenceDiagram
     Server-->>Client: {type: "response", ...}
 ```
 
-### JSON Structure
+### Message Format
 
-**Client → Server:**
-```json
-{"content": "Build a login page"}
-```
+All messages use JSON envelopes. Server-to-client messages include `type`, `content`, `topic_id`, and `topic_name` fields.
 
-**Server → Client (ack):**
-```json
-{"type": "ack", "content": "I'll start working on the login page...", "topic_id": "t-abc123", "topic_name": "Login page"}
-```
+| Direction | Type | Key Fields |
+|---|---|---|
+| Client → Server | (none) | `content` (message text) |
+| Server → Client | `ack` | `content` (AI-generated acknowledgment), `topic_id`, `topic_name` |
+| Server → Client | `response` | `content` (final response), `topic_id`, `topic_name` |
+| Server → Client | `notification` | `content` (task completion), `topic_id`, `topic_name` |
+| Server → Client | `error` | `error` (error message), `topic_id` (null), `topic_name` (null) |
+| Server → Client | `topic_list` | `topics` (array of id, name, state objects) |
 
-**Server → Client (response):**
-```json
-{"type": "response", "content": "Login page complete. Created src/login.tsx...", "topic_id": "t-abc123", "topic_name": "Login page"}
-```
-
-**Server → Client (notification):**
-```json
-{"type": "notification", "content": "[engineering] Task completed: Build login page\n\nResult: ...", "topic_id": "t-abc123", "topic_name": "Login page"}
-```
-
-**Server → Client (error):**
-```json
-{"type": "error", "error": "OpenHive is not configured yet...", "topic_id": null, "topic_name": null}
-```
+Clients send messages unchanged — no topic metadata required on the client side. Responses from different topics interleave on the wire; the client demultiplexes by `topic_id`.
 
 ### Topic-Aware Routing
 
 Each WebSocket connection supports multiple concurrent topics. When a message arrives, the server classifies it to a topic (see [[Conversation-Threading]]) and routes it to the appropriate per-topic session. Multiple topics can be processed in parallel on the same connection.
-
-All server→client messages include `topic_id` and `topic_name` fields:
-
-```json
-{"type": "response", "content": "...", "topic_id": "t-abc123", "topic_name": "Add 2FA"}
-```
-
-A new `topic_list` message type lets clients query active topics:
-
-```json
-{"type": "topic_list", "topics": [{"id": "t-abc123", "name": "Add 2FA", "state": "active"}, {"id": "t-def456", "name": "Deploy status", "state": "idle"}]}
-```
-
-Clients send messages unchanged (`{content: "..."}`) — the server handles classification. Responses from different topics interleave on the wire; the client demultiplexes by `topic_id`.
 
 **Same-topic serialization.** Within a single topic, messages are still processed one at a time — a second message to the same topic while the first is processing will be queued. Parallelism is between different topics, not within a single topic.
 
@@ -130,13 +104,7 @@ The Discord adapter connects via Discord.js and supports:
 - **Message chunking**: responses over 2000 characters are split into multiple messages
 - **Progress streaming**: first assistant text as quick ack, subsequent updates as channel messages
 
-Configure in `channels.yaml`:
-```yaml
-discord:
-  token: BOT_TOKEN
-  watched_channels:
-    - "123456789"
-```
+Configure Discord in `channels.yaml` with a bot token and an optional list of watched channel IDs. See [[Team-Configuration]] for the full channels configuration.
 
 ## Interaction Logging
 

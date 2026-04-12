@@ -17,12 +17,7 @@ Skills are modular, reusable procedures. They define HOW to perform specific tas
 
 ## Skill File Layout
 
-```
-.run/teams/engineering/skills/
-├── deploy.md               # Step-by-step deployment procedure
-├── code-review.md          # How to review a pull request
-└── incident-response.md    # How to respond to a production incident
-```
+Skill files live in `.run/teams/{name}/skills/`, one markdown file per skill (e.g., `deploy.md`, `code-review.md`, `incident-response.md`).
 
 ## Who Can Use Skills
 
@@ -33,25 +28,16 @@ This means a single `deploy.md` skill can be used by both the orchestrator (for 
 
 ## Skill Definition Format
 
-Each skill `.md` file follows this structure:
+Each skill file starts with a heading `# Skill: {name}` and contains these sections:
 
-```markdown
-# Skill: {name}
-## Required Tools
-- {tool_name} — {brief description of what this tool provides}
-## Purpose
-{When to use this skill}
-## Steps
-1. {Step 1 — specific, actionable}
-2. {Step 2}
-3. {Step 3}
-## Inputs
-- {What the skill needs to start}
-## Outputs
-- {What the skill produces}
-## Error Handling
-- If {condition}: {what to do}
-```
+| Section | Purpose |
+|---|---|
+| **Required Tools** | Plugin tools the skill needs (drives plugin loading) |
+| **Purpose** | When to use this skill |
+| **Steps** | Ordered, specific, actionable instructions |
+| **Inputs** | What the skill needs to start |
+| **Outputs** | What the skill produces |
+| **Error Handling** | Recovery actions for failure conditions |
 
 The `## Required Tools` section declares which plugin tools a skill needs. Only tools listed here are candidates for loading into the session's `activeTools`.
 
@@ -67,16 +53,7 @@ Generic tasks (no active skill) still receive the normal non-plugin tool set per
 - Plugin source files exist on disk regardless of skill references; lifecycle state and verification results persist separately in the SQLite `plugin_tools` table
 - Deprecated or failed-verification tools remain on disk but are excluded from `activeTools`
 
-**Tool declaration format:**
-```markdown
-## Required Tools
-- deploy_service — Deploys services to production environment
-- analyze_logs — Parses and analyzes application logs
-```
-
-Each line specifies:
-- `{tool_name}` — matches a TypeScript file at `.run/teams/{name}/plugins/{tool_name}.ts` and a SQLite `plugin_tools` row keyed by `(team_name, tool_name)`
-- `{description}` — brief explanation of what the tool provides
+**Tool declaration format:** The Required Tools section lists one tool per line: `{tool_name} — {description}`. Each tool name maps to a TypeScript file at `.run/teams/{name}/plugins/{tool_name}.ts` and a row in the SQLite `plugin_tools` table.
 
 **Load behavior:**
 - Skills without `## Required Tools` use built-in tools only
@@ -87,94 +64,33 @@ Each line specifies:
 
 Skill files remain in `.run/teams/{name}/skills/`. When a skill is activated, the loader appends that skill's markdown after the rule cascade; inactive skills are not injected into the prompt.
 
-## Example Skill: Deploy
+## Example Skills
 
-```markdown
-# Deploy Skill
+**Deploy skill** — A deployment procedure that verifies prerequisites (tests passing, PR approved, no active deploys), executes the build and deploy steps in order, verifies the deployment via health checks, and includes rollback instructions if verification fails. Post-deploy, it logs the deployment via memory and notifies the parent team.
 
-Step-by-step procedure for deploying a service to production.
+**Code review skill** — A pull request review procedure covering correctness, edge cases, test coverage, security, and style adherence. Distinguishes between blocking issues and suggestions. Outcomes are approve, request changes (with specific blockers listed), or escalate (for out-of-scope changes).
 
-## Prerequisites
+## System Skills
 
-Before starting, verify:
-- All tests pass on the target branch
-- The branch has been approved in a pull request
-- No other deploy is currently in progress (check deploy lock)
+System-level skills ship in `system-rules/skills/` and are baked into the Docker image alongside system rules. They provide baseline procedures that every team can use without creating team-local copies.
 
-## Steps
+Current system skills:
+- `learning-cycle.md` — autonomous learning procedure (nightly discovery cycle)
+- `reflection-cycle.md` — self-reflection procedure (evidence-based self-assessment)
 
-1. **Pull latest code.**
-   ```bash
-   git checkout main && git pull origin main
-   ```
+### Skill Resolution Order
 
-2. **Run the test suite.**
-   ```bash
-   npm test
-   ```
-   If any test fails, STOP. Report the failure and do not proceed.
+When a skill is activated, the loader resolves it using a two-step fallback:
 
-3. **Build the production artifact.**
-   ```bash
-   npm run build
-   ```
+1. **Team path** — `.run/teams/{name}/skills/{skill}.md`
+2. **System path** — `system-rules/skills/{skill}.md`
+3. If neither exists, the skill is not loaded (returns null)
 
-4. **Run the deploy script.**
-   ```bash
-   ./scripts/deploy.sh production
-   ```
-
-5. **Verify deployment.**
-   - Check the health endpoint: `curl https://api.example.com/health`
-   - Confirm the version matches the deployed commit
-   - Monitor error rates for 5 minutes
-
-## Rollback
-
-If verification fails:
-1. Run `./scripts/deploy.sh rollback`
-2. Verify the health endpoint returns the previous version
-3. Escalate to parent with a summary of what went wrong
-
-## Post-Deploy
-
-- Update the deploy log via memory_save (type: decision)
-- Notify the parent team that the deploy is complete
-```
-
-## Example Skill: Code Review
-
-```markdown
-# Code Review Skill
-
-Procedure for reviewing a pull request.
-
-## Review Checklist
-
-For each file changed:
-
-1. **Correctness.** Does the code do what the PR description says?
-2. **Edge cases.** Are boundary conditions handled? Null checks? Empty arrays?
-3. **Tests.** Are there tests for new behavior? Do existing tests still pass?
-4. **Security.** Any hardcoded secrets? SQL injection risks? Unvalidated input?
-5. **Style.** Does the code follow the team's code standards (see org-rules)?
-
-## Providing Feedback
-
-- Be specific. Reference file names and line numbers.
-- Distinguish between blocking issues and suggestions.
-- If the PR is good, say so briefly. Do not invent problems.
-
-## Decision
-
-- **Approve** if no blocking issues.
-- **Request changes** if there are blocking issues. List each one clearly.
-- **Escalate** if the PR touches areas outside your team's scope.
-```
+A team can override a system skill by creating a file with the same name in its own `skills/` directory. The team-level copy takes precedence.
 
 ## Initial Skill Creation (Bootstrap)
 
-When a team is first spawned, its `skills/` directory is empty. The team creates its own initial skills during the bootstrap process:
+When a team is first spawned, system skills are already available via the fallback resolution described above. The team can also create its own skills during the bootstrap process:
 
 1. The auto-queued bootstrap task instructs the team to read its init context and credentials
 2. Based on its purpose and scope, the team creates skill files tailored to its tasks
@@ -183,9 +99,30 @@ When a team is first spawned, its `skills/` directory is empty. The team creates
    - `skills/generate-report.md` — procedure for creating status reports
    - `skills/alert-check.md` — procedure for detecting anomalies
 
-Skills are NOT pre-provisioned — the team generates them based on its configuration and purpose. This ensures skills are specific and relevant to the team's actual work.
-
 During bootstrap, teams can also use `search_skill_repository` to search the Vercel skills ecosystem for relevant patterns, using existing skills as starting points rather than generating everything from scratch. See [[Skill-Repository]].
+
+---
+
+## Skill + Plugin Workflow
+
+Skills and plugin tools serve complementary roles:
+
+| Layer | Role | Examples |
+|---|---|---|
+| **Plugin tools** | Executable logic — API calls, data parsing, transformations | `fetch_logs`, `classify_entries`, `parse_metrics` |
+| **Skills** | Orchestration — wire plugins together, interpret output, decide next actions | `monitoring-check.md`, `incident-response.md` |
+
+Plugin tools do the mechanical work. Skills provide the judgment and sequencing that ties the mechanical work into a coherent procedure.
+
+### 3-Step Creation Workflow
+
+1. **Search skills.sh** — call `search_skill_repository` to find existing skills matching the desired capability. Use matches >=60% as starting points.
+2. **Extract/create plugins** — identify the executable operations the skill needs (API calls, parsers, classifiers). Register each as a plugin tool via `register_plugin_tool({ tool_name, source_code })`.
+3. **Create skill** — write the skill markdown to `skills/{name}.md`, listing the plugin tools in `## Required Tools` and defining the orchestration steps.
+
+### Example: Monitoring Skill
+
+A monitoring skill declares its required plugin tools (e.g., log fetcher and entry classifier), then orchestrates them in sequence — fetching logs, checking for the empty case (early exit), classifying entries, escalating critical findings, and saving results to memory. The skill provides the judgment and sequencing; the plugins handle the mechanical API calls.
 
 ---
 

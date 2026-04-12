@@ -64,35 +64,11 @@ The LLM presents these signals when showing matches so the user can make an info
 
 Skills from the Vercel ecosystem use a different format than OpenHive skills. The LLM handles conversion during the tailoring step -- it reads the Vercel SKILL.md content as reference material and generates an OpenHive-format skill adapted to the user's needs. No automated format converter is needed.
 
-**Vercel SKILL.md format (source):**
+**Vercel SKILL.md format** is intentionally simple: YAML frontmatter with `name` and `description` fields, followed by freeform markdown with guidelines and procedures.
 
-```markdown
----
-name: frontend-design
-description: Create production-grade frontend interfaces
----
-# Frontend Design
-Guidelines for creating distinctive UIs...
-```
+**OpenHive skill format** is structured with explicit sections: Required Tools, Purpose, Steps, Inputs, Outputs, and Error Handling. See [[Skills#Skill Definition Format]] for the full section breakdown.
 
-**OpenHive skill format (target):**
-
-```markdown
-# Skill: Frontend Design
-## Required Tools
-- {tool_name} — {Generated from skill scripts or H1 action verb}
-## Purpose
-Create production-grade frontend interfaces adapted for [user's context]
-## Steps
-1. [Extracted and adapted from Vercel skill content]
-2. [Tailored to user's specific requirements]
-## Inputs
-- [Derived from skill content + user context]
-## Outputs
-- [Derived from skill content + user context]
-## Error Handling
-- [Added by LLM based on skill domain]
-```
+The LLM bridges these formats during the tailoring step by extracting tool requirements from scripts, generating structured steps from freeform content, and adapting to the user's specific context.
 
 The Vercel format is intentionally simple (name, description, and freeform markdown), while OpenHive's format is structured (Required Tools, Purpose, Steps, Inputs, Outputs, Error Handling). The LLM bridges this gap by:
 
@@ -109,9 +85,7 @@ The Vercel format is intentionally simple (name, description, and freeform markd
 
 ## `search_skill_repository` Tool
 
-```
-search_skill_repository(query, filters?)
-```
+The `search_skill_repository` tool accepts a natural language query and optional filters:
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -119,18 +93,7 @@ search_skill_repository(query, filters?)
 | `filters.source` | string | No | Filter by source repository (e.g., `"anthropics"`) |
 | `filters.min_installs` | number | No | Minimum install count threshold |
 
-**Returns:** Array of matches, each containing:
-
-```json
-{
-  "name": "frontend-design",
-  "description": "Create production-grade frontend interfaces",
-  "source": "anthropics/skills",
-  "installs": 222000,
-  "match_score": 0.78,
-  "skill_url": "https://github.com/anthropics/skills/blob/main/frontend-design/SKILL.md"
-}
-```
+**Returns** an array of match objects, each containing: `name`, `description`, `source` (repository path), `installs` (count), `match_score` (0-1), and `skill_url` (GitHub link to the SKILL.md file). Only results scoring ≥ 60% are returned.
 
 **Behavior:**
 - Only results with match score >= 60% are returned
@@ -148,21 +111,12 @@ The full adoption flow from user request to tested skill with plugin tool genera
 
 ### Match Evaluation Decision Tree
 
-```
-search_skill_repository() returns results
-    │
-    ├── No results (< 60%) → AC-2: Create from scratch
-    │
-    ├── One result ≥ 80% → AC-1: Exact match, proceed to tool generation
-    │
-    ├── Multiple results ≥ 80% → AC-4: Present all, require user selection
-    │
-    └── Results 60-79% → AC-3: Partial match
-        │
-        ├── Present with confidence %
-        ├── Offer "create from scratch" option
-        └── User selection determines next path
-```
+| Match Result | Action |
+|---|---|
+| No results (< 60%) | Create skill from scratch using team context (AC-2) |
+| One result ≥ 80% | Exact match — proceed to tool generation (AC-1) |
+| Multiple results ≥ 80% | Present all matches, require user selection (AC-4) |
+| Results 60-79% | Partial match — present with confidence %, offer 'create from scratch' option (AC-3) |
 
 ### Tool Generation Flow
 

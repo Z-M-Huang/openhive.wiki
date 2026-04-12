@@ -48,37 +48,8 @@ No single layer is trusted alone.
 
 ## Plugin Tool Sandboxing
 
-Plugin tools (team-local TypeScript tools in `.run/teams/{name}/plugins/`) operate within additional sandboxing constraints:
+Plugin tools (team-local TypeScript tools in `.run/teams/{name}/plugins/`) operate within additional sandboxing constraints beyond the standard isolation mechanisms above. Plugin tools are namespaced (`{team_name}.{tool_name}`), directory-scoped to their owning team, and wrapped with `withAudit()` for invocation logging.
 
-### Static Analysis (Pre-Load)
+Before loading, each plugin passes through static analysis (forbidden pattern detection, secret scanning, TypeScript validation) and interface validation. At runtime, filesystem boundary checks and audit logging provide ongoing enforcement.
 
-Before a plugin tool is loaded into a session:
-
-1. **Forbidden pattern detection** — AST analysis blocks:
-   - Shell command injection patterns
-   - Dynamic code evaluation
-   - Unsandboxed network requests to non-allowlisted domains
-
-2. **Secret scanning** — Regex + entropy analysis detects:
-   - Hardcoded API keys
-   - Hardcoded tokens/passwords
-   - Environment variable indirection (redacted in logs)
-
-3. **TypeScript validation** — `tsc --noEmit` verifies syntax
-
-### Runtime Isolation
-
-| Isolation Aspect | Mechanism |
-|------------------|-----------|
-| Namespace | Tools prefixed with `{team_name}.` |
-| Directory | Only `.run/teams/{name}/plugins/` is scanned |
-| Boundary | `assertInsideBoundary(runDir, path)` in execute() |
-| Audit | `withAudit()` wrapper logs all invocations |
-
-### Verification Flow
-
-```
-Plugin tool created → TypeScript typecheck → Security scan → Interface validation → Namespaced registration
-```
-
-If any step fails, the tool is rejected with actionable error guidance.
+For the full guard specification — pre-generation checks, post-creation verification, runtime guards, and error handling — see [[Organization-Tools#Plugin Tool Guards]].

@@ -79,13 +79,7 @@ For the **2+ topics** case:
 - **Output:** Either an existing `topic_id` (route to that topic) or `"new"` (create a fresh topic).
 - **Model:** Can use a cheaper or faster model than the main agent. The classification prompt is small and structured, making it suitable for lightweight inference.
 
-**Where it runs.** The `TopicClassifier` component sits in the request processing pipeline after trust evaluation:
-
-```
-ChannelRouter → TrustGate → TopicClassifier → handleMessage()
-```
-
-TrustGate evaluates sender trust before TopicClassifier runs, so untrusted messages never reach the LLM. See [[Architecture-Decisions#ADR-30]] for trust policy details.
+**Where it runs.** The `TopicClassifier` sits in the request processing pipeline after trust evaluation: messages flow from `ChannelRouter` through `TrustGate` then `TopicClassifier` before reaching `handleMessage()`. Untrusted messages are rejected by TrustGate before they ever reach the classifier or LLM. See [[Architecture-Decisions#ADR-30]] for trust policy details.
 
 The `TopicClassifier` inspects the current topic count for the channel, applies the optimization table above, and either creates a new topic, routes to an existing one, or invokes the lightweight LLM to decide.
 

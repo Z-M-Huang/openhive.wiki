@@ -6,39 +6,32 @@ In v4, these tools replace the v3 handlers HTTP server. There is no serializatio
 
 ## OrgToolContext
 
-Every org/trigger/browser tool receives an `OrgToolContext` object via closure. This interface replaces the v3 `OrgMcpDeps` (previously wired through the HTTP server).
+Every organization, trigger, browser, and vault tool receives an `OrgToolContext` object via closure. This replaces the v3 HTTP server dependencies.
 
-```typescript
-// registry.ts:45-60
-interface OrgToolContext {
-  teamName: string;           // identity of the calling team
-  sourceChannelId: string;    // originating channel for notification routing
-  orgStore: OrgStore;         // org tree, scope keywords (SQLite)
-  taskQueueStore: TaskQueueStore;  // priority task queue (SQLite)
-  triggerConfigStore: TriggerConfigStore; // trigger definitions (SQLite)
-  triggerEngine: TriggerEngine;    // runtime trigger management
-  runDir: string;             // .run/ directory path
-  browserRelay?: BrowserRelay;     // present only if team has browser: config
-  senderTrustStore: SenderTrustStore; // sender trust management (SQLite)
-  vaultStore: VaultStore;             // team vault key-value store (SQLite)
-}
-```
+| Field | Type | Purpose |
+|---|---|---|
+| `teamName` | string | Identity of the calling team |
+| `sourceChannelId` | string | Originating channel for notification routing |
+| `orgStore` | OrgStore | Org tree, scope keywords (SQLite) |
+| `taskQueueStore` | TaskQueueStore | Priority task queue (SQLite) |
+| `triggerConfigStore` | TriggerConfigStore | Trigger definitions (SQLite) |
+| `triggerEngine` | TriggerEngine | Runtime trigger management |
+| `runDir` | string | `.run/` directory path |
+| `browserRelay` | BrowserRelay? | Present only if team has `browser:` config |
+| `senderTrustStore` | SenderTrustStore | Sender trust management (SQLite) |
+| `vaultStore` | VaultStore | Team vault key-value store (SQLite) |
 
 The closure pattern: `buildOrgTools(ctx: OrgToolContext)` returns a record of `tool()` definitions. Each tool's `execute()` body closes over `ctx`, so it has direct access to stores without any serialization or transport layer. See [[SDK-Integration#Inline Tool Assembly]] for how context is constructed per session.
 
 ## Inline Tool Pattern
 
 ### v3 call path (removed)
-```
-session → MCP HTTP client → HTTP/JSON-RPC → handlers Server → handler(input, callerId) → stores
-```
-~597 lines of transport code: HTTP server setup, JSON-RPC parsing, client configuration, health checks.
+
+In v3, every tool call traversed a full HTTP roundtrip: session → MCP HTTP client → HTTP/JSON-RPC → handlers server → handler → stores. This required ~597 lines of transport infrastructure.
 
 ### v4 call path
-```
-session → tool.execute(input) → guardrail checks → stores
-```
-Direct function calls. No serialization. No HTTP roundtrip. The AI SDK calls `execute()` on the tool object, which runs the same business logic that the v3 handler contained.
+
+In v4, the AI SDK calls `execute()` directly on the tool object, which runs the same business logic inline. No serialization, no HTTP roundtrip — a single stack trace from session through tool to store.
 
 **Benefits:**
 - **Latency:** eliminates HTTP roundtrip for every tool call
@@ -65,6 +58,7 @@ Direct function calls. No serialization. No HTTP roundtrip. The AI SDK calls `ex
 | `add_trusted_sender(channel_type, sender_id, channel_id?, trust_level?)` | Grant trust to a sender on a channel. Writes to `sender_trust` table with `granted_by="admin"`. | Validates `channel_type` exists. |
 | `revoke_sender_trust(channel_type, sender_id, channel_id?)` | Remove trust or explicitly deny a sender. Revoking removes the row; denying sets `trust_level="denied"`. | Validates sender exists in DB. |
 | `list_trusted_senders(channel_type?, trust_level?)` | View trust status across channels. Read-only query on `sender_trust` table. | None (read-only). |
+| `register_plugin_tool({ tool_name: string, source_code: string })` | Register a team-local plugin tool with security scan + interface validation. Returns `{ success, tool }` or `{ success: false, error }`. | Security scan (forbidden patterns, secret detection), interface validation (description, parameters, execute), reserved name check. |
 
 > **Note:** The trust management tools (`add_trusted_sender`, `revoke_sender_trust`, `list_trusted_senders`) are available to the main agent only. Child teams cannot manage sender trust.
 
@@ -156,26 +150,13 @@ Plugin tools (team-local TypeScript tools in `.run/teams/{name}/plugins/`) requi
 
 ### Post-Creation Verification (AC-8)
 
-```typescript
-interface PluginToolVerification {
-  // TypeScript syntax validation
-  typescript: { valid: boolean; errors: string[] };
+Plugin tool verification checks three aspects:
 
-  // Tool interface validation
-  interface: {
-    hasDescription: boolean;
-    hasParameters: boolean;  // Zod schema
-    hasExecute: boolean;
-  };
-
-  // Security scan results
-  security: {
-    forbiddenPatterns: string[];
-    detectedSecrets: string[];
-    passed: boolean;
-  };
-}
-```
+| Check | What It Validates |
+|---|---|
+| **TypeScript** | Syntax validity; reports any compilation errors |
+| **Interface** | Presence of `description`, `parameters` (Zod schema), and `execute` function |
+| **Security** | Forbidden patterns, detected secrets, and overall pass/fail |
 
 ### Runtime Guards
 
@@ -187,15 +168,7 @@ interface PluginToolVerification {
 
 ### Error Message Format
 
-All guard violations produce actionable error messages:
-
-```
-SECURITY VIOLATION: {error_code}
-Pattern: {pattern_name}
-Line: {line_number}
-Code: [offending line redacted]
-Suggested fix: {remediation_guidance}
-```
+All guard violations produce structured, actionable error messages containing: the error code (e.g., `SECURITY VIOLATION: FORBIDDEN_PATTERN`), the pattern name, line number, the offending line (redacted), and suggested remediation.
 
 ### Audit Logging
 

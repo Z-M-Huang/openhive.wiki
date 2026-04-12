@@ -517,20 +517,7 @@ See [[Memory-System]] for full schema, tool specifications, and search pipeline.
 
 **Context:** Currently all inbound messages are processed without sender validation. Any user who can reach a channel adapter (Discord, WebSocket) can inject messages that the main agent processes as legitimate input. This creates a prompt injection risk from untrusted sources — a malicious sender on a public Discord server could craft messages that manipulate agent behavior, exfiltrate data via tool calls, or trigger unintended delegations. There is no mechanism to distinguish trusted operators from unknown or explicitly denied senders.
 
-**Decision:** Introduce a code-enforced TrustGate between ChannelRouter and TopicClassifier that evaluates every inbound message before it reaches the LLM. The trust policy is configured in `channels.yaml` under a `trust:` section:
-
-```yaml
-trust:
-  default_policy: deny
-  channels:
-    discord:
-      policy: deny
-      sender_allowlist: ["112233445566"]
-      sender_denylist: ["666666666666"]
-      channel_overrides:
-        "123456789":
-          policy: allow
-```
+**Decision:** Introduce a code-enforced TrustGate between ChannelRouter and TopicClassifier that evaluates every inbound message before it reaches the LLM. The trust policy is configured in `channels.yaml` under a `trust:` section with `default_policy` (deny/allow), per-channel policies, sender allowlists/denylists, and channel-specific overrides.
 
 Trust evaluation follows a strict 6-step order: (1) sender denylist check, (2) `sender_trust` database lookup, (3) sender allowlist check, (4) channel-specific overrides, (5) channel-level policy, (6) default policy. The first match wins.
 
@@ -572,21 +559,7 @@ Implementation adds ~550 lines of new TypeScript. Two new SQLite tables are crea
 
 #### Schema
 
-```sql
-CREATE TABLE team_vault (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  team_name     TEXT NOT NULL,
-  key           TEXT NOT NULL,
-  value         TEXT NOT NULL,           -- JSON-encoded (handles strings, objects, arrays, numbers)
-  is_secret     INTEGER NOT NULL DEFAULT 0,  -- 1 = system-managed secret (team read-only)
-  updated_by    TEXT,                    -- 'system', 'migration', or session/correlation ID
-  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE UNIQUE INDEX idx_vault_entry ON team_vault(team_name, key);
-CREATE INDEX idx_vault_team ON team_vault(team_name);
-```
+The `team_vault` table stores key-value pairs per team. Each row contains: `team_name`, `key` (unique per team), `value` (JSON-encoded), `is_secret` flag (0 = team-writable state, 1 = system-managed secret), `updated_by` (audit trail), and timestamps.
 
 #### Write-Access Separation
 
@@ -638,25 +611,7 @@ Credential scrubber integration: On `spawn_team`, credential values from `team_v
 
 #### Data Store Decision Tree
 
-Teams have three durable stores. Use this to decide:
-
-```
-Is this data a secret (API key, token, password)?
-  → YES: Vault (is_secret=1). Set by spawn_team or admin. Read via vault_get.
-  → NO: Continue...
-
-Should this appear in the agent's reasoning context (system prompt or search)?
-  → YES: Memory. Use lesson/decision/context (auto-injected) or reference/historical (search-only).
-  → NO: Continue...
-
-Is this machine-consumed operational state (config, progress tracking, cached data)?
-  → YES: Vault (is_secret=0). Read/write via vault_set/vault_get.
-  → NO: Continue...
-
-Is this a file artifact (generated code, reports, exports)?
-  → YES: Files in team workspace (.run/teams/{name}/).
-  → NO: Re-evaluate — it probably fits one of the above.
-```
+Teams have three durable stores. See [[Team-Configuration#Data Store Decision Tree]] for the full decision framework.
 
 | Use Case | Store | Why |
 |----------|-------|-----|
@@ -737,33 +692,14 @@ Learning requires no per-team config. Bootstrap creates an active `learning-cycl
 
 Each learning session reads and writes a **learning journal** stored in the vault. This journal tracks what's been covered, when, and what to focus on next.
 
-Journal structure (stored as `vault_set("learning:journal", <JSON>)`):
+The journal is stored as JSON via `vault_set("learning:journal", ...)` and contains:
 
-```json
-{
-  "last_run": "2026-04-07T02:00:00Z",
-  "sessions_completed": 5,
-  "topic_coverage": {
-    "Loggly monitoring best practices": {
-      "last_searched": "2026-04-07",
-      "last_finding_at": "2026-04-07",
-      "searches_completed": 3,
-      "findings_stored": 2,
-      "findings_discarded": 1,
-      "consecutive_no_findings": 0,
-      "next_focus": "alert configuration patterns",
-      "sources_visited": [
-        { "url": "https://docs.loggly.com/docs/pattern-detection", "last_fetched": "2026-04-07", "yielded_finding": true },
-        { "url": "https://community.loggly.com/t/best-practices-2026", "last_fetched": "2026-04-07", "yielded_finding": true },
-        { "url": "https://blog.example.com/loggly-tips", "last_fetched": "2026-03-31", "yielded_finding": false }
-      ]
-    }
-  },
-  "deprioritized_sources": [
-    { "url": "https://example.com/unreliable-page", "reason": "3 contradicted findings", "since": "2026-04-07", "expires": "2026-07-07" }
-  ]
-}
-```
+| Field | Purpose |
+|---|---|
+| `last_run` | Timestamp of most recent cycle |
+| `sessions_completed` | Total cycle count |
+| `topic_coverage` | Per-topic tracking: last searched, finding counts (stored/discarded), consecutive no-findings counter, next focus area, and visited source URLs with TTL metadata |
+| `deprioritized_sources` | URLs with 3+ contradicted findings, temporarily excluded (90-day expiry) |
 
 **Source cache with TTL** (not permanent bans): URLs in `sources_visited` expire after a configurable TTL (default: 30 days). After expiry, the URL can be re-visited — pages change, docs get updated. `yielded_finding: true` URLs are re-checked on freshness rotation. `yielded_finding: false` URLs are only re-visited after TTL expiry.
 
@@ -781,71 +717,20 @@ Journal structure (stored as `vault_set("learning:journal", <JSON>)`):
 
 #### Learning Cycle (6 Phases)
 
-The system skill defines these phases:
+The system skill defines six phases. For phase details, see [[Self-Evolution#6-Phase Learning Cycle]].
 
-```
-1. JOURNAL READ
-   - vault_get("learning:journal") to load progression state
-   - If first run or corrupted: initialize empty journal
-   - Determine which topics to explore this session based on progression rules
-
-2. TOPIC ANALYSIS
-   - Scope defines DOMAIN: learning topics are derived from the team's scope_keywords
-   - Task-history gap analysis ranks PRIORITY within that domain: recent task failures, repeated
-     questions, and knowledge gaps surfaced during task execution inform which topics to explore first
-   - Read existing memories (memory_list type:lesson, memory_search) to understand current knowledge
-   - For each non-skipped topic: use journal.next_focus if set, otherwise derive search queries
-   - Prioritize: topics with next_focus > topics needing freshness update > gap-analysis hits > new topics
-
-3. WEB DISCOVERY
-   - Use web_fetch to retrieve known/direct URLs (official docs, API references)
-   - Use browser tools to search interactively (navigate to search engines, follow links)
-   - Skip URLs in source cache that haven't expired
-   - Collect candidate findings (raw facts, techniques, patterns)
-   - Run memory_search to skip findings that overlap with existing knowledge
-
-4. VALIDATION (per finding)
-   - Cross-reference finding against sources from different root domains
-   - Check deprioritized_sources list — skip sources that are currently deprioritized
-   - Confidence from corroboration count: 3+ different root domains → high, 2 → medium, 1 → low
-   - Mirror detection: near-duplicate content from different domains counts as ONE source
-   - Recency check: prefer recent information, flag outdated content
-   - Contradiction check: memory_search for existing knowledge that conflicts
-
-5. STORAGE
-   - Storage type from corroboration: 2+ independent root domains → lesson, single-source → reference
-   - Validated findings (>= min_confidence) stored via memory_save:
-     - Key format: "learn:{topic_slug}:{claim_hash}" for deterministic dedup + revalidation
-     - Dedup checks use claim_hash globally (not scoped to topic_slug) — the same claim discovered via different topics is stored once
-     - Content includes source URLs, corroboration count, domains list, confidence level, validation notes
-   - Findings below min_confidence → discarded with log entry
-   - Contradictions with existing memories → flagged for review, NOT auto-superseded
-   - Respect max_learnings_per_session cap
-
-6. JOURNAL UPDATE + SUMMARY
-   - Update journal: last_run, searches_completed, findings counts, next_focus, consecutive_no_findings, source cache
-   - Update deprioritized_sources if contradictions found (increment contradiction count; deprioritize at 3+)
-   - Prune expired entries from deprioritized_sources (90-day expiry, oldest first)
-   - vault_set("learning:journal", updated journal)
-   - Learning is NON-NOTIFYING by default (no source channel for schedule triggers)
-   - Results stored in memory + journal. If findings are significant, escalate to parent via escalate() tool
-```
+| Phase | Key Activities |
+|---|---|
+| **Journal Read** | Load journal from vault; initialize on first run or corruption |
+| **Topic Analysis** | Derive topics from `scope_keywords`; rank by task-history gaps, `next_focus` hints, and freshness needs; review existing memories to avoid re-learning |
+| **Web Discovery** | Fetch known URLs via `web_fetch`; browse interactively for new sources; skip cached URLs; filter against existing knowledge via `memory_search` |
+| **Validation** | Cross-domain corroboration (3+ roots → high, 2 → medium, 1 → low); mirror detection; recency and contradiction checks against existing memories |
+| **Storage** | 2+ independent root domains → `lesson` type; single-source → `reference` only. Key format: `learn:{topic_slug}:{claim_hash}` for dedup. Contradictions flagged, not auto-superseded. Capped at `max_learnings_per_session`. |
+| **Journal Update** | Persist updated journal, prune expired deprioritized sources, set next focus. Non-notifying by default — significant findings escalated to parent. |
 
 #### Bootstrap Integration
 
-During bootstrap, the system creates an active learning trigger for **every** team (including the main team), with readiness gates per ADR-35:
-
-```
-create_trigger(team, "learning-cycle", "schedule",
-  { cron: "0 2 * * *", jitter_minutes: hash(team_name) % 31 },
-  "Execute the learning-cycle skill for this team",
-  "learning-cycle")
-```
-
-The trigger is created in **active** state. Key details:
-
-- **Nightly cron** (`0 2 * * *`) — runs every night at 2am base time, not weekly.
-- **Per-team jitter** — 0–30 minute offset, deterministic from a hash of the team name. This prevents all teams from firing simultaneously and creating a burst of web requests.
+During bootstrap, the system creates an active `learning-cycle` schedule trigger for **every** team (including the main team), with readiness gates per ADR-35. The trigger runs nightly at 2 AM base time with per-team jitter (0–30 minute offset, deterministic from team name hash) to prevent simultaneous firing across teams.
 - **Re-bootstrap safe** — if the trigger already exists, bootstrap skips creation (no duplicates).
 - **Active with readiness gates (ADR-35)** — the trigger is active but readiness gates (bootstrapped=1, scope_keywords, 6 tools) are checked at runtime before each cycle executes.
 
@@ -879,13 +764,7 @@ Schedule triggers have no source channel (per Triggers.md). Learning is non-noti
 
 #### Confidence Tagging Convention
 
-Stored learnings include a structured confidence tag in content:
-
-```
-[confidence: high | corroborated: 3 | domains: docs.loggly.com, community.loggly.com, stackoverflow.com | verified: 2026-04-06]
-Loggly's new Pattern Detection feature automatically groups similar log entries...
-Source: https://docs.loggly.com/..., https://community.loggly.com/..., https://stackoverflow.com/...
-```
+Stored learnings include a structured confidence tag in content with four fields: `confidence` (high/medium/low), `corroborated` (independent root domain count), `domains` (comma-separated list), and `verified` (ISO date). The claim text follows, along with source URLs. See [[Memory-System#Learning-Originated Entries]] for the tag format.
 
 #### Safety Rails
 

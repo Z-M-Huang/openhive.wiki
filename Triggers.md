@@ -159,9 +159,7 @@ flowchart TD
 
 Overlap cancellation introduces a new terminal task status. The task state machine becomes:
 
-```
-pending → running → done | failed | cancelled
-```
+Tasks follow a lifecycle from `pending` to `running`, terminating as `done`, `failed`, or `cancelled`.
 
 - `cancelled` is set by the engine when the overlap policy forces replacement of a running task
 - `cancelled` tasks are **terminal** — they are NOT reset to `pending` on restart
@@ -225,12 +223,7 @@ The JSON block is **extracted and stripped** from the stored result text, so cha
 
 A learning trigger drives the autonomous learning cycle for a team. Bootstrap creates an **active** learning trigger with readiness gates for every team (including the main team). See [[Architecture-Decisions#ADR-35]].
 
-```
-create_trigger(team, "learning-cycle", "schedule",
-  { cron: "0 2 * * *", jitter_minutes: hash(team_name) % 31 },
-  "Execute the learning-cycle skill",
-  "learning-cycle")
-```
+Bootstrap creates a `learning-cycle` schedule trigger for each team, configured with a nightly cron at 2 AM base time and per-team jitter (0–30 minutes, derived deterministically from a hash of the team name).
 
 #### Runtime Readiness Gates
 
@@ -259,12 +252,7 @@ If the team determines it needs a schedule change or different focus areas, it u
 
 A reflection trigger drives the self-reflection cycle for a team. Bootstrap creates an **active** reflection trigger for every team. See [[Architecture-Decisions#ADR-37]].
 
-```
-create_trigger(team, "reflection-cycle", "schedule",
-  { cron: "0 3 * * *", jitter_minutes: hash(team_name) % 31 },
-  "Execute the reflection-cycle skill",
-  "reflection-cycle")
-```
+Bootstrap creates a `reflection-cycle` schedule trigger for each team, configured with a nightly cron at 3 AM base time (one hour after learning) with the same per-team jitter pattern.
 
 This creates a nightly trigger (every day at 3 AM base time) with per-team jitter, one hour after the learning trigger. Readiness gates apply identically to the learning trigger (tool bundle + `bootstrapped=1`). The reflection skill requires: `vault_get`, `vault_set`, `memory_save`, `memory_search`, `memory_list`, `list_completed_tasks`. **Max duration: 15 minutes.** See [[Self-Evolution#Self-Reflection]].
 
