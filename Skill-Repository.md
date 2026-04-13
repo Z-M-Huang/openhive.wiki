@@ -62,7 +62,7 @@ The LLM presents these signals when showing matches so the user can make an info
 
 ## Format Conversion
 
-Skills from the Vercel ecosystem use a different format than OpenHive skills. The LLM handles conversion during the tailoring step -- it reads the Vercel SKILL.md content as reference material and generates an OpenHive-format skill adapted to the user's needs. No automated format converter is needed.
+Skills from the Vercel ecosystem use a different format than OpenHive skills. Conversion is a two-phase process: (1) extract/create plugin tools for all external operations (plugin-first per ADR-39), then (2) generate the OpenHive skill markdown referencing those plugins. The LLM handles both phases during the tailoring step — it reads the Vercel SKILL.md content as reference material and generates plugins + skill adapted to the user's needs. After creation, the skill is wired to a subagent.
 
 **Vercel SKILL.md format** is intentionally simple: YAML frontmatter with `name` and `description` fields, followed by freeform markdown with guidelines and procedures.
 
@@ -133,7 +133,8 @@ The full adoption flow from user request to tested skill with plugin tool genera
 9. **Write tool** -- Save to `.run/teams/{name}/plugins/{tool_name}.ts`
 10. **Tailor skill** -- Convert to OpenHive format with `## Required Tools` section
 11. **Write skill** -- Save to `.run/teams/{name}/skills/{skill}.md`
-12. **Test** -- Invoke on a sample task
+12. **Wire to subagent** -- Add the skill to the target subagent's `## Skills` section in `subagents/{name}.md` (see [[Skills#4-Step Creation Workflow]])
+13. **Test** -- Invoke on a sample task via the subagent
 
 ```mermaid
 flowchart TD

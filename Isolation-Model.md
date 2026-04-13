@@ -1,6 +1,6 @@
 # Isolation Model
 
-OpenHive v4 uses **cooperative isolation within a trust boundary**. All teams run in the same process -- isolation is enforced by the SDK and organization tools, not by OS-level mechanisms.
+OpenHive uses **cooperative isolation within a trust boundary**. All teams run in the same process -- isolation is enforced by the SDK and organization tools, not by OS-level mechanisms.
 
 This is an explicit design choice: the trust boundary is the container. Within it, isolation is cooperative and audited, not adversarial.
 

@@ -1,6 +1,6 @@
 # Architecture Decisions
 
-This is a living document. New ADRs are added as the system evolves. Superseded decisions are marked as **Superseded** — they are never deleted, because the reasoning still has value.
+This is a living document. New ADRs are added as the system evolves. Fully superseded ADRs from pre-0.5.0 have been removed. Active ADRs are append-only. Partially superseded ADRs use a `**Superseded:**` annotation after Status.
 
 ---
 
@@ -19,20 +19,6 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 - A bug that escapes tool-guard isolation has no container boundary to stop it. Mitigated by defense-in-depth guards and tool allowlists.
 
 ---
-
-### ADR-2: Organization MCP Server over Agent Teams (SDK Feature)
-
-**Status:** Superseded by ADR-22
-
-**Context:** The AI SDK supports tool definitions that can wrap `generateText()` calls as subagents. An alternative was to use this feature exclusively to represent the full org hierarchy.
-
-**Decision:** Implement a custom Organization MCP Server (~500 lines) as the control plane for the agent hierarchy. The Org MCP owns session spawning (`spawn_team`), delegation (`delegate_task`), escalation (`escalate`), messaging (`send_message`), status (`get_status`), and shutdown (`shutdown_team`). Subagent tool definitions are used for lightweight subagents within a single team session only.
-
-**Consequences:**
-- The Org MCP supports unlimited tree depth. Subagent tools are flat (one session, one level).
-- All cross-team communication is mediated by the Org MCP, enabling audit logging and scope enforcement at a single point.
-- The control plane is explicit code, not implicit SDK behavior. This makes escalation path enforcement, routing, and task queuing deterministic.
-- Adds ~500 lines of code that must be maintained. The trade-off is accepted: this is the system's core invariant enforcer.
 
 ---
 
@@ -70,11 +56,13 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 ### ADR-5: config.yaml for Team Manifest with Inline API Keys via Provider Profiles
 
-**Status:** Accepted (updated — `.env` files replaced by provider-resolver; credentials section superseded by ADR-32)
+**Status:** Accepted (updated — `.env` files replaced by provider-resolver)
+
+**Superseded:** Credentials section superseded by [[Architecture-Decisions#ADR-32]].
 
 **Context:** Team configuration needs to specify scope, allowed tools, MCP servers, provider profile, and credentials. Storing secrets inline in config.yaml would risk accidental exposure in version control or log output. An earlier iteration stored actual secret values in per-team `/data/secrets/{team}.env` files; this was replaced in the three-tier data model (see ADR-17).
 
-**Decision:** `config.yaml` is the team manifest. It contains tool allowlists, MCP server references, and a `provider_profile` name. Scope keywords have moved to the SQLite `scope_keywords` table (see ADR-20). Actual API keys are stored inline in the admin-managed provider config (`/data/config/providers.yaml`) and resolved by the provider-resolver at spawn time into `SecretString[]` values. There are no per-team `.env` files. The Org MCP injects resolved credentials as session `env`, wrapped in `SecretString` so they are scrubbed from all log output.
+**Decision:** `config.yaml` is the team manifest. It contains tool allowlists, MCP server references, and a `provider_profile` name. Scope keywords have moved to the SQLite `scope_keywords` table (see ADR-21). Actual API keys are stored inline in the admin-managed provider config (`/data/config/providers.yaml`) and resolved by the provider-resolver at spawn time into `SecretString[]` values. There are no per-team `.env` files. The Org MCP injects resolved credentials as session `env`, wrapped in `SecretString` so they are scrubbed from all log output.
 
 **Consequences:**
 - config.yaml is safe to version-control and inspect. No secrets in it.
@@ -203,6 +191,8 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Status:** Accepted
 
+**Partially superseded by ADR-40:** The main agent is now an exception to "all nodes identical" — it routes and delegates only, has no subagents, no skills, and no learning/reflection triggers.
+
 **Context:** Some hierarchical agent systems use distinct node types: a special "orchestrator" type at the top, "worker" types at the leaves, and "manager" types in between. This requires different code paths for each type.
 
 **Decision:** All team nodes are structurally identical. Every team is a `query()` session with a `config.yaml`, a rule set, a `cwd` (the team directory), an optional task queue, and optional child teams. What a node _does_ (orchestrate, execute, monitor) is defined entirely by its rules, not by its type. The Org MCP applies the same spawn, delegate, escalate, and shutdown logic to every node regardless of depth.
@@ -219,9 +209,11 @@ This is a living document. New ADRs are added as the system evolves. Superseded 
 
 **Status:** Accepted
 
+**Superseded by ADR-40:** "The orchestrator can also invoke skills directly" is no longer valid. Orchestrators always delegate to subagents (ADR-40).
+
 **Context:** Initial designs bundled agent personality, scope, and procedural knowledge into a single file. This made it hard to reuse procedures across agents or evolve HOW something is done without touching agent identity.
 
-**Decision:** Agent definitions (`subagents/*.md`) define WHO: personality, perspective, and a list of skill references. Skills (`skills/*.md`) define HOW: step-by-step procedures for specific tasks. They are stored and managed separately. An agent references skills; it does not contain them. Multiple agents can reference the same skill. Skills can be evolved independently. The orchestrator can also invoke skills directly, without going through a subagent.
+**Decision:** Agent definitions (`subagents/*.md`) define WHO: personality, perspective, and a list of skill references. Skills (`skills/*.md`) define HOW: step-by-step procedures for specific tasks. They are stored and managed separately. An agent references skills; it does not contain them. Multiple agents can reference the same skill. Skills can be evolved independently.
 
 **Consequences:**
 - HOW-level changes (procedure updates) do not touch agent identity files.
@@ -326,20 +318,6 @@ Configuration files:
 - Governance guards (workspace boundary, cross-team write blocking) still apply — they prevent agents from writing to other teams' directories regardless of tool permissions.
 
 ---
-
-### ADR-20: Scope Keywords in SQLite with Effective Scope via Recursive CTE
-
-**Status:** Superseded by ADR-21
-
-**Context:** Scope keywords were originally stored in each team's `config.yaml` under a `scope` section with `accepts` and `rejects` lists. This had two problems: (1) a parent team had no automatic visibility into what its descendants could handle, requiring manual duplication of keywords up the tree; (2) the `rejects` list added complexity without clear value — a task not in `accepts` is already out-of-scope.
-
-**Decision:** Move scope keywords from config.yaml to a `scope_keywords` SQLite table. Remove the `rejects` concept entirely (accepts-only model). Compute **effective scope** at query time as the union of a team's own keywords and all its descendants' keywords, using a recursive CTE on the org tree. `spawn_team` writes scope keywords to SQLite at creation time.
-
-**Consequences:**
-- Parent scope automatically expands when a child team is created with new keywords, and contracts when a child is removed. No manual propagation.
-- The accepts-only model simplifies admission logic: if a task keyword is in the effective scope, admit; otherwise reject.
-- Scope queries require a recursive CTE join, but the org tree is small (tens to hundreds of nodes) so performance is not a concern.
-- Scope keywords are no longer visible in config.yaml. Operators must query SQLite or use `get_status` to inspect a team's effective scope.
 
 ---
 
@@ -467,20 +445,7 @@ Configuration files:
 
 ---
 
-### ADR-28: Filesystem Memory with Embedding Search Index
-
-**Status:** Superseded by ADR-29
-
-**Context:** Teams need persistent memory that survives session restarts. The AI SDK's conversation history is disposable (sessions are recreated per task). Memory must be searchable beyond simple file reads as teams accumulate knowledge over time. OpenClaw's production memory system was evaluated as a reference architecture.
-
-**Decision:** Implement a two-tier memory system: (1) Filesystem storage under `.run/teams/{name}/memory/` with `MEMORY.md` auto-injected into prompts via `memory-loader.ts`. (2) Optional embedding-based search via `memory_search` tool using an OpenAI-compatible provider profile configured as `memory.embedding_provider_profile`. Keyword fallback via FTS5 BM25 when embeddings are unavailable. Anthropic providers do not support embeddings (`textEmbeddingModel(): never`). Per-team isolation enforced by `MemoryStore` path validation. See [[Memory-System]].
-
-**Consequences:**
-- Memory survives session restarts without additional infrastructure beyond the filesystem
-- Embedding search requires an OpenAI-compatible provider; Anthropic-only deployments get keyword search only
-- Filesystem storage means no transactional guarantees — last-write-wins on concurrent updates
-- Path traversal protection via slug validation prevents cross-team memory access
-- Documenting target architecture (embedding search) before full implementation follows the wiki's established precedent (see Conversation-Threading.md topics table)
+---
 
 ### ADR-29: SQLite-Only Memory System (Supersedes ADR-28)
 
@@ -634,11 +599,13 @@ Teams have three durable stores. See [[Team-Configuration#Data Store Decision Tr
 
 ### ADR-33: Autonomous Learning System
 
-**Status:** Accepted [Bootstrap section Superseded by [[Architecture-Decisions#ADR-35]]]
+**Status:** Accepted
+
+**Superseded:** Bootstrap section superseded by [[Architecture-Decisions#ADR-35]]. Team-level learning trigger approach superseded by [[Architecture-Decisions#ADR-40]] — learning is now subagent-level.
 
 **Context:** Teams start with only bootstrap context and accumulate knowledge only through assigned tasks. Relevant external knowledge (best practices, tool updates, security advisories) goes undiscovered. Manual knowledge curation doesn't scale. The existing trigger engine (ADR-7) provides scheduling, the memory system (ADR-29) provides knowledge storage, and the self-evolution model provides a precedent for agents improving themselves.
 
-**Decision:** Add a system skill (`/app/system-rules/skills/learning-cycle.md`) that defines a structured learning workflow. A learning trigger is created for every team at bootstrap (active with readiness gates — see ADR-35). The readiness gates are evaluated at runtime before each learning cycle executes. The skill composes existing tools (`web_fetch`, browser tools, memory tools, vault tools) — no new tools or tables.
+**Decision:** Add a system skill (`/app/system-rules/skills/learning-cycle.md`) that defines a structured learning workflow. A learning trigger is created per subagent at bootstrap, named `learning-cycle-{subagent}` (active with readiness gates — see ADR-35, scoped to subagents per ADR-40). The readiness gates are evaluated at runtime before each learning cycle executes. The skill composes existing tools (`web_fetch`, browser tools, memory tools, vault tools) — no new tools or tables. Main agent has no learning triggers (it has no subagents).
 
 #### Session-Based Source Validation
 
@@ -677,7 +644,7 @@ Examples of mirrors: syndicated articles republished verbatim, scraped documenta
 
 #### Learning Configuration
 
-Learning requires no per-team config. Bootstrap creates an active `learning-cycle` trigger for every team (readiness gates evaluated at runtime; see ADR-35).
+Learning requires no per-team config. Bootstrap creates an active `learning-cycle-{subagent}` trigger per subagent (readiness gates evaluated at runtime; see ADR-35). Main agent is excluded (per ADR-40).
 
 **System defaults** (not configurable per team):
 
@@ -692,7 +659,7 @@ Learning requires no per-team config. Bootstrap creates an active `learning-cycl
 
 Each learning session reads and writes a **learning journal** stored in the vault. This journal tracks what's been covered, when, and what to focus on next.
 
-The journal is stored as JSON via `vault_set("learning:journal", ...)` and contains:
+The journal is stored as JSON via `vault_set("learning:{team}:{subagent}:journal", ...)` and contains:
 
 | Field | Purpose |
 |---|---|
@@ -707,13 +674,13 @@ The journal is stored as JSON via `vault_set("learning:journal", ...)` and conta
 
 **Progression rules:**
 
-1. **Start of session**: Read journal via `vault_get("learning:journal")`. If no journal or journal corrupted (non-fatal — treat as first run).
+1. **Start of session**: Read journal via `vault_get("learning:{team}:{subagent}:journal")`. If no journal or journal corrupted (non-fatal — treat as first run).
 2. **Skip recently covered**: If a topic was searched within the current schedule period, skip it unless `next_focus` is set (deeper material to explore).
 3. **Skip cached URLs**: When processing search results, skip URLs in `sources_visited` that haven't expired (< TTL age).
 4. **Depth progression**: Each session picks up from `next_focus`. After 2 consecutive low-yield follow-ups on the same `next_focus`, clear it and return to breadth-first for that topic.
 5. **Freshness rotation**: Topics not searched in >2x schedule interval get priority for update checks. During freshness, re-fetch previously useful sources (`yielded_finding: true`) to check for updates.
 6. **Exhaustion marking**: When `consecutive_no_findings >= 3` (configurable), deprioritize the topic. Exhausted topics are only re-checked on freshness rotation. `consecutive_no_findings` resets to 0 when a finding is stored.
-7. **End of session**: Update journal via `vault_set("learning:journal", <updated JSON>)`.
+7. **End of session**: Update journal via `vault_set("learning:{team}:{subagent}:journal", <updated JSON>)`.
 
 #### Learning Cycle (6 Phases)
 
@@ -730,18 +697,18 @@ The system skill defines six phases. For phase details, see [[Self-Evolution#6-P
 
 #### Bootstrap Integration
 
-During bootstrap, the system creates an active `learning-cycle` schedule trigger for **every** team (including the main team), with readiness gates per ADR-35. The trigger runs nightly at 2 AM base time with per-team jitter (0–30 minute offset, deterministic from team name hash) to prevent simultaneous firing across teams.
+During bootstrap, the system creates an active `learning-cycle-{subagent}` schedule trigger per subagent (e.g., `learning-cycle-learner`), with readiness gates per ADR-35. Main agent is excluded — it has no subagents (ADR-40). The trigger runs nightly at 2 AM base time with per-team jitter (0–30 minute offset, deterministic from team name hash) to prevent simultaneous firing across teams.
 - **Re-bootstrap safe** — if the trigger already exists, bootstrap skips creation (no duplicates).
 - **Active with readiness gates (ADR-35)** — the trigger is active but readiness gates (bootstrapped=1, scope_keywords, 6 tools) are checked at runtime before each cycle executes.
 
 Trigger management is parent-only (per Triggers.md). The parent handles:
-- **Enable**: `enable_trigger(team, "learning-cycle")` when the team is ready to learn
-- **Disable**: `disable_trigger(team, "learning-cycle")` — current session completes, next firing skipped
-- **Manual test**: `test_trigger(team, "learning-cycle")` — teams cannot self-trigger
+- **Enable**: `enable_trigger(team, "learning-cycle-learner")` when the subagent is ready to learn
+- **Disable**: `disable_trigger(team, "learning-cycle-learner")` — current session completes, next firing skipped
+- **Manual test**: `test_trigger(team, "learning-cycle-learner")` — subagents cannot self-trigger
 
 #### Required Tools (Runtime Bundle Check)
 
-When the learning-cycle trigger fires, the skill checks that all 6 required tools are available in the team's `allowed_tools` before proceeding:
+When a `learning-cycle-{subagent}` trigger fires, the skill checks that all 6 required tools are available in the team's `allowed_tools` before proceeding:
 
 1. `web_fetch` (primary web access)
 2. `vault_set` (learning journal writes)
@@ -869,7 +836,7 @@ See [[Triggers#Learning Trigger]], [[Self-Evolution#Autonomous Learning]], [[Tea
 
 **Status:** Accepted
 
-**Superseded:** Dead-Letter Detection section superseded by [[Architecture-Decisions#ADR-38]]. Main Team Bootstrap and Root-Team Escalation sections remain active.
+**Superseded:** Dead-Letter Detection section superseded by [[Architecture-Decisions#ADR-38]]. "Root-team owns maintenance triggers" superseded by [[Architecture-Decisions#ADR-40]] — main agent has no subagents, no learning/reflection. Main Team Bootstrap and Root-Team Escalation sections remain active.
 
 **Context:** The main team runs a task consumer like any other team, but its operational role is unique: it handles user-facing interactions, delegates to children, and runs maintenance. There is no mechanism to detect tasks stuck in `pending` or `running` for abnormally long periods — a crashed child or blocked session leaves tasks silently unprocessed. The current docs describe root escalation as an error (Scenarios.md:303-306). In production, 5 escalations sat pending for 1-4 days because main never dequeued them.
 
@@ -885,7 +852,7 @@ Main bootstraps with `bootstrapped=1` and a task consumer enabled. Maintenance o
 
 #### Root-Team Escalation
 
-The root team (main) has no parent. The escalation chain is: child → parent → main → user. Main escalates directly to the user when it cannot address an issue. Root-team owns its own maintenance triggers (learning, reflection). See [[Triggers#Reflection Trigger]] and [[Durability-Recovery#Stall Detection]].
+The root team (main) has no parent. The escalation chain is: child → parent → main → user. Main escalates directly to the user when it cannot address an issue. (**Superseded by ADR-40:** Main agent has no subagents, no learning/reflection triggers — it routes and delegates only.) See [[Triggers#Reflection Trigger]] and [[Durability-Recovery#Stall Detection]].
 
 **Consequences:**
 - Alert routing reuses existing escalation chain; no new notification infrastructure.
@@ -897,11 +864,13 @@ The root team (main) has no parent. The escalation chain is: child → parent �
 
 **Status:** Accepted
 
+**Superseded by ADR-40:** Team-level reflection approach superseded — reflection is now subagent-level, main agent excluded.
+
 **Context:** Teams improve reactively through the evolution flow (detect problem → propose fix) and proactively through learning (discover external knowledge). Neither mechanism provides structured introspection: reviewing recent task outcomes to identify systematic inefficiencies or recurring failures. In production, every fix has been user-initiated — zero autonomous self-improvement occurred.
 
 **Decision:** Add a reflection-cycle skill (`/app/system-rules/skills/reflection-cycle.md`) that runs a 6-phase introspective cycle:
 
-1. **JOURNAL READ** — Load reflection journal from vault (`vault_get("reflection:journal")`)
+1. **JOURNAL READ** — Load reflection journal from vault (`vault_get("reflection:{team}:{subagent}:journal")`)
 2. **EVIDENCE GATHER** — Query completed tasks via `list_completed_tasks` for outcome patterns (failures, duration outliers, user corrections)
 3. **DIAGNOSE** — Identify the single highest-impact inefficiency or failure pattern
 4. **PROPOSE** — Draft ONE skill/rule change targeting accuracy or efficiency only. No scope expansion, no new capabilities.
@@ -914,7 +883,7 @@ The root team (main) has no parent. The escalation chain is: child → parent �
 - Teams can only modify their own team-owned skills and plugins (governance enforced).
 - Max duration: 15 minutes per session.
 
-**Schedule:** 1 hour after the learning trigger (3 AM base + per-team jitter). All teams including main. Same readiness gates as learning ([[Architecture-Decisions#ADR-35]]): `bootstrapped=1`, `scope_keywords` present, required tools present.
+**Schedule:** 1 hour after the learning trigger (3 AM base + per-team jitter). Per subagent, named `reflection-cycle-{subagent}` (e.g., `reflection-cycle-learner`). Main agent excluded (ADR-40). Same readiness gates as learning ([[Architecture-Decisions#ADR-35]]): `bootstrapped=1`, `scope_keywords` present, required tools present.
 
 **Required tools:** `vault_get`, `vault_set`, `memory_save`, `memory_search`, `memory_list`, `list_completed_tasks`
 
@@ -993,3 +962,75 @@ No schema changes — detection queries existing `task_queue` fields (`status`, 
 - No schema changes.
 - Detection applies to all tasks regardless of source.
 - Always-on — no admin toggle to accidentally disable.
+
+---
+
+### ADR-39: Plugin-First Invariant
+
+**Status:** Accepted
+
+**Context:** When teams create skills — whether from the Vercel skills ecosystem or from scratch — agents sometimes embed external operations (API calls, data parsing) directly in skill steps instead of registering them as plugin tools first. This produces skills that bypass the security scan, cannot be reused across skills, and violate the plugin/skill separation documented in [[Skills#Skill + Plugin Workflow]]. The root cause is that the plugin-first pattern was described as a convention, not enforced as an invariant.
+
+**Decision:** Establish a hard invariant: every external operation must be a registered plugin tool before a skill can reference it. Skills are orchestration only — they wire plugin tools together, interpret output, and make decisions. They never contain raw API calls, HTTP requests, or direct data-source access.
+
+**Invariant rule:**
+- Skill `## Steps` must not contain raw API calls or direct external access
+- All external operations delegate to tools declared in `## Required Tools`
+- Each Required Tool maps to a plugin file at `.run/teams/{name}/plugins/{tool_name}.ts`
+- Built-in tools (`memory_search`, `delegate_task`, `vault_get`, etc.) are exempt — they are not external operations
+
+**Canonical workflow (4-step summary):**
+
+```mermaid
+flowchart LR
+    A[1. Search skills.sh] --> B[2. Create/extract plugins]
+    B --> C[3. Create skill]
+    C --> D[4. Wire to subagent]
+    style A fill:#e1f5fe
+    style B fill:#fff3e0
+    style C fill:#e8f5e9
+    style D fill:#f3e5f5
+```
+
+1. **Search** — `search_skill_repository` for existing skills ≥60% match
+2. **Plugins first** — extract/create plugin tools via `register_plugin_tool()`, verify each (typecheck + security scan)
+3. **Skill last** — write skill markdown with `## Required Tools` referencing the plugins
+4. **Wire to subagent** — add skill to target subagent's `## Skills` section
+
+For the full adoption flow with match decision tree, see [[Skill-Repository#Skill Adoption Flow]].
+
+**Consequences:**
+- Skills become pure orchestration — judgment, sequencing, decision-making only
+- Plugin tools are single source of truth for all external integrations
+- Security scanning covers all external operations (no bypass via inline skill steps)
+- Existing skills with inline API calls must be refactored: extract operations to plugins, update Required Tools
+
+**Supersedes:** None. Extends [[Architecture-Decisions#ADR-26]] by mandating plugin extraction as part of the adoption flow.
+
+---
+
+### ADR-40: Subagent-Only Execution
+
+**Status:** Accepted
+
+**Context:** The architecture described orchestrators as capable of invoking skills directly or handling simple tasks without subagents. In practice, this created inconsistency: some teams used subagents while others had orchestrators executing skills directly. Learning and reflection cycles were documented as team-level processes, but conceptually they belong to the entity that actually performs work — the subagent.
+
+**Decision:** Establish three strict invariants:
+
+1. **Subagent-only execution.** Orchestrators ALWAYS delegate to subagents. No direct skill invocation by orchestrators. A `{subagent}.md` is always loaded into context for task execution.
+2. **Main agent routes only.** The main agent routes user requests to child teams and delegates. It has no subagents, no skills, and performs no direct execution.
+3. **Subagent-level learning and reflection.** Learning and reflection cycles run at the subagent level, not the team/orchestrator level. The main agent has no learning or reflection triggers.
+
+**Additional decisions:**
+
+- **Propose+confirm model for self-evolution.** Subagents can identify issues in their own files (`subagent.md`, `skills/*.md`, `plugins/*.ts`) and draft proposals, but they escalate to the orchestrator for confirmation before any changes are applied. The orchestrator reviews and applies approved changes (governance guards still enforce scope).
+- **Trigger targeting.** New optional `subagent` field in trigger configuration. If set, the orchestrator routes the triggered task directly to the named subagent (deterministic, no LLM cost). If null, the orchestrator reads subagent definitions and decides via LLM reasoning. Learning and reflection triggers always specify `subagent`. Constraint: `skill` may only be provided when `subagent` is also provided.
+
+**Consequences:**
+- Every task execution flows through a subagent. No ambiguity about who executes work.
+- Orchestrators become pure managers — they select subagents but never follow skills themselves.
+- Learning/reflection journals and findings belong to specific subagents, not teams as a whole.
+- The main agent's role is strictly limited: routing and delegation only.
+- The propose+confirm model adds an orchestrator approval step to self-evolution, trading autonomy for oversight.
+
+**Supersedes:** ADR-33 team-level learning trigger approach (learning is now subagent-level). ADR-37 team-level reflection approach (reflection is now subagent-level). ADR-14 "orchestrator can also invoke skills directly" (orchestrators always delegate to subagents).

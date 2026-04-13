@@ -83,7 +83,7 @@ sequenceDiagram
 4. `delegate_task` handler validates: "engineering" is a **direct child** of caller (delegate-task.ts:51)
 5. Task enqueued in SQLite `task_queue` (type: `delegate`, priority: high, `sourceChannelId` from caller)
 6. TaskConsumer dequeues task -- fresh `handleMessage()` call creates new session for engineering
-7. Engineering session processes task (may use subagents, delegate further to own children)
+7. Engineering orchestrator reads subagent definitions, picks the best-fit subagent (e.g., `code-reviewer`), and delegates the task to it (ADR-40)
 8. Result stored in `task_queue` -- notification routed to `sourceChannelId`
 
 ### Failure: Target Not a Direct Child
@@ -188,9 +188,16 @@ sequenceDiagram
         else Runner available
             Runner->>Ops: handleMessage(query)
             Ops->>Ops: Process query synchronously
-            Ops-->>Runner: Response text
-            Runner-->>Handler: Response
-            Handler-->>Parent: Direct tool result
+            alt Response text produced
+                Ops-->>Runner: Response text
+                Runner-->>Handler: Response
+                Handler-->>Parent: Direct tool result
+            else Empty response (max_turns, no text)
+                Ops-->>Runner: Empty string / error
+                Runner-->>Handler: Error
+                Handler-->>Parent: Error: empty response
+                Note over Parent: Can rephrase or use delegate_task
+            end
         end
     end
 ```
@@ -278,6 +285,9 @@ sequenceDiagram
         Team->>Team: Process task
         Team-->>TC: Response with {"notify": true/false}
         TC->>TC: parseLlmNotifyDecision()
+        alt No notify decision in response
+            Note over TC: Fail-safe: default to notify: true
+        end
         alt keyword/message trigger + notify: true
             TC->>Ch: Route response to sourceChannelId + topicId
         else notify: false OR schedule trigger
@@ -302,7 +312,7 @@ sequenceDiagram
 
 ### Root Team Escalation
 
-`escalate` called by main (root) team -- valid per escalate.ts:51. Root escalations are delivered to the user directly via the originating channel adapter, since the root team has no parent. This is the expected path for governance alerts (stall detection, reflection findings) that originate on the main team.
+`escalate` called by main (root) team — the root team has no parent, so `escalate` returns an error. The main agent communicates directly with the user via the channel adapter; it does not need an escalation path. Learning and reflection findings originate from child-team subagents (ADR-40), which escalate through the normal child → parent → main → user chain.
 
 ### Sequence Diagram
 
@@ -500,12 +510,20 @@ sequenceDiagram
     Parent->>ET: enable_trigger("ops", trigger_name: "daily-health")
     ET->>DB: Set state: active
     ET->>Engine: Register handler
-    ET-->>Parent: Trigger enabled
+    alt Cron expression valid
+        Engine-->>ET: Handler registered
+        ET-->>Parent: Trigger enabled
+    else Invalid cron at runtime
+        Engine-->>ET: node-cron rejects expression
+        Note over ET: DB still shows active (no rollback)
+        ET-->>Parent: Trigger enabled (but will not fire)
+        Note over Parent: Fix: disable_trigger + update_trigger cron + re-enable
+    end
 ```
 
 ---
 
-## 9. Web Fetch (new in v4)
+## 9. Web Fetch
 
 ### Happy Path
 
@@ -563,17 +581,21 @@ sequenceDiagram
 ### Happy Path
 
 1. User messages: "Create a skill for frontend code review"
-2. Main agent understands the intent: a reusable code review procedure for the engineering team
-3. Agent calls `search_skill_repository("frontend code review best practices")`
-4. Repository returns two matches:
+2. Main agent identifies engineering team as the owner — delegates via `delegate_task("engineering", "Create a code review skill for frontend")`
+3. Engineering orchestrator routes to its skill-builder subagent
+4. Subagent calls `search_skill_repository("frontend code review best practices")`
+5. Repository returns two matches:
    - "frontend-design" from anthropics/skills (222K installs, 78% match)
    - "code-review-guidelines" from community (12K installs, 85% match)
-5. Agent presents both to user with install counts, sources, and match scores
-6. User picks "code-review-guidelines" (higher match score)
-7. Agent downloads the SKILL.md content from the GitHub source
-8. Agent tailors: reads the Vercel SKILL.md, converts to OpenHive format (Purpose, Steps, Inputs, Outputs, Error Handling), adds team-specific review checklist, adapts to team's tech stack
-9. Agent writes the adapted skill to `.run/teams/engineering/skills/code-review.md`
-10. Agent reports: "Created code-review skill for engineering team, adapted from community/code-review-guidelines (85% match, 12K installs)"
+6. Subagent presents both to user (via escalation) with install counts, sources, and match scores
+7. User picks "code-review-guidelines" (higher match score)
+8. Subagent downloads the SKILL.md content from the GitHub source
+9. **Extract/create plugins** (plugin-first per ADR-39): Subagent identifies executable operations the skill needs. Registers each as a plugin tool via `register_plugin_tool({ tool_name, source_code })` — e.g., `diff_analyzer.ts` for parsing PR diffs
+10. Subagent tailors: reads the Vercel SKILL.md, converts to OpenHive format (Purpose, Steps, Inputs, Outputs, Error Handling), adds `## Required Tools` listing the plugins, adds team-specific review checklist, adapts to team's tech stack
+11. Subagent writes the adapted skill to `.run/teams/engineering/skills/code-review.md`
+12. **Wire to subagent:** Adds the skill to the target subagent's `## Skills` section in `subagents/code-reviewer.md` (see [[Skills#4-Step Creation Workflow]])
+13. Subagent tests the skill by invoking it on a sample task
+14. Result flows back: subagent → orchestrator → main → user: "Created code-review skill, adapted from community/code-review-guidelines (85% match, 12K installs), wired to code-reviewer subagent"
 
 ### Failure: No Match Above 60%
 
@@ -589,20 +611,27 @@ Network error when querying skills.sh. Agent logs warning and creates the skill 
 sequenceDiagram
     participant User
     participant Main as Main Agent
+    participant Eng as Engineering Orchestrator
+    participant SA as skill-builder Subagent
     participant Repo as skills.sh
-    participant FS as Filesystem
 
     User->>Main: "Create a skill for frontend code review"
-    Main->>Main: Understand intent
-    Main->>Repo: search_skill_repository("frontend code review")
-    Repo-->>Main: [{name: "code-review-guidelines", match: 85%, installs: 12K}]
-    Main->>User: "Found 'code-review-guidelines' (85% match, 12K installs). Use this?"
+    Main->>Eng: delegate_task("engineering", "Create code review skill")
+    Eng->>SA: invoke skill-builder subagent
+    SA->>Repo: search_skill_repository("frontend code review")
+    Repo-->>SA: [{name: "code-review-guidelines", match: 85%, installs: 12K}]
+    SA->>Eng: escalate("Found match, need user confirmation")
+    Eng->>Main: escalate to user
+    Main->>User: "Found 'code-review-guidelines' (85% match). Use this?"
     User->>Main: "Yes"
-    Main->>Repo: Download SKILL.md content
-    Repo-->>Main: Raw SKILL.md markdown
-    Main->>Main: Tailor to OpenHive format + team context
-    Main->>FS: Write .run/teams/engineering/skills/code-review.md
-    Main->>User: "Created code-review skill, adapted from community source"
+    Main->>Eng: "User confirmed"
+    Eng->>SA: "Proceed with match"
+    SA->>Repo: Download SKILL.md content
+    SA->>SA: Generate plugins (ADR-39) + tailor skill
+    SA->>SA: Wire to subagents/code-reviewer.md
+    SA-->>Eng: "Skill created and wired"
+    Eng-->>Main: result
+    Main-->>User: "Created code-review skill, wired to code-reviewer subagent"
 ```
 
 ---
@@ -628,7 +657,7 @@ sequenceDiagram
 
 ### Failure: Misclassification
 
-User's message is routed to the wrong topic. The response doesn't match context. User clarifies: "@Add 2FA: I meant WebAuthn for the 2FA feature" — explicit topic targeting overrides classification.
+User's message is routed to the wrong topic. The response doesn't match context. User clarifies with a follow-up message — the classifier re-routes to the correct topic based on content matching.
 
 ### Sequence Diagram
 
@@ -810,7 +839,7 @@ sequenceDiagram
 5. Operator checks Task Queue Dashboard — filters by team, sees pending/running/done/failed/cancelled
 6. Operator browses Log Viewer — searches by level, team, time range
 7. Operator opens Memory Browser — views memories by team/type, supersede chains
-8. Operator opens Trigger Manager — enables a disabled trigger via toggle (only write operation)
+8. Operator opens Trigger Manager — enables a disabled trigger via toggle (one of two write operations; the other is plugin lifecycle actions)
 9. Operator checks Conversation History — sees message flow and topic states
 
 ### Failure: Dashboard Unreachable
@@ -819,6 +848,39 @@ Dashboard port not accessible (firewall, container not running).
 - --> Operator can use Discord or direct DB access as fallback
 
 Note: No authentication. Operator manages network access. For remote access, use Traefik, Cloudflare Tunnel, or similar reverse proxy with their own auth.
+
+```mermaid
+sequenceDiagram
+    participant Op as Operator
+    participant Browser
+    participant SPA as Dashboard SPA
+    participant API as REST API
+    participant DB as SQLite
+
+    Op->>Browser: Open http://localhost:8080
+    alt Dashboard reachable
+        Browser->>SPA: Load SPA shell
+        SPA->>API: GET /api/v1/overview
+        API->>DB: Query uptime, team count, queue stats
+        DB-->>API: System metrics
+        API-->>SPA: Health overview
+        SPA-->>Op: Dashboard loaded
+
+        Op->>SPA: Navigate to Trigger Manager
+        SPA->>API: GET /api/v1/triggers?team=ops-team
+        API-->>SPA: Trigger list with states
+
+        Op->>SPA: Enable a disabled trigger
+        SPA->>API: POST /api/v1/triggers/:id/enable
+        API->>DB: Update trigger state
+        DB-->>API: Updated
+        API-->>SPA: Trigger state changed
+        Note over SPA: Two write mutations: trigger toggle + plugin lifecycle
+    else Dashboard unreachable
+        Browser-->>Op: Connection refused
+        Note over Op: Fallback: Discord or direct DB access
+    end
+```
 
 ---
 
@@ -892,16 +954,16 @@ sequenceDiagram
 
 ## 16. Autonomous Learning Cycle
 
-Bootstrap creates an **active** `learning-cycle` trigger for every team with readiness gates checked at runtime (see [[Architecture-Decisions#ADR-35]]). The trigger fires nightly; if readiness gates fail, the skill exits with a warning and retries on the next firing.
+Bootstrap creates **active** `learning-cycle-{subagent}` triggers per subagent with readiness gates checked at runtime (see [[Architecture-Decisions#ADR-35]], ADR-40). Each trigger targets a specific subagent for deterministic routing — the orchestrator routes directly without LLM reasoning. Main agent has no learning triggers (it has no subagents). The trigger fires nightly; if readiness gates fail, the skill exits with a warning and retries on the next firing.
 
 ### Happy Path (3-Session Progression)
 
 **Session 1 -- Initial Discovery via Scope Keywords**
 
-1. Schedule trigger fires `learning-cycle` skill for the operations team (see [[Triggers#Execution Flow]])
+1. Schedule trigger `learning-cycle-learner` fires the `learning-cycle` skill for the `learner` subagent in the operations team (see [[Triggers#Execution Flow]]). Orchestrator routes directly to the subagent (deterministic, no LLM cost).
 2. **READINESS GATES:** Skill checks `bootstrapped=1`, `scope_keywords` present, and required tool bundle. All gates pass -- proceed
 3. **TOOL CHECK:** Skill verifies the 6-tool bundle is available (`web_fetch`, `vault_set`, `vault_get`, `memory_save`, `memory_search`, `memory_list`). All present -- proceed
-4. **JOURNAL READ:** `vault_get("learning:journal")` returns empty (first run) -- initialize empty journal
+4. **JOURNAL READ:** `vault_get("learning:ops-team:learner:journal")` returns empty (first run) -- initialize empty journal
 5. **SCOPE-DERIVED TOPICS:** Read `scope_keywords` from SQLite (`scope_keywords` table via `list_teams` internal query). Team scope includes `["monitoring", "loggly", "incident-response"]`. Derive search topics from scope keywords: "Loggly monitoring best practices", "incident response automation patterns"
 6. **BASELINE CHECK:** `memory_list(type: "lesson")` and `memory_search` per topic -- no existing lessons found
 7. **WEB DISCOVERY:** For topic "Loggly monitoring best practices":
@@ -914,12 +976,12 @@ Bootstrap creates an **active** `learning-cycle` trigger for every team with rea
 9. **STORAGE:**
    - High-confidence finding (3 corroborating domains): `memory_save(key: "learn:loggly-monitoring:a1b2c3", content: "[confidence: high | corroborated: 3 | domains: docs.loggly.com, community.loggly.com, dev.to | verified: 2026-04-07] Loggly Pattern Detection groups similar log entries...", type: "lesson")`
    - Low-confidence finding (1 source): `memory_save(key: "learn:loggly-monitoring:d4e5f6", content: "[confidence: low | corroborated: 1 | domains: blog.example.com | verified: 2026-04-07] Custom parsing rules improve detection by 40%...", type: "reference")` -- reference type, not auto-injected into prompts
-10. **JOURNAL UPDATE:** `vault_set("learning:journal", ...)` -- creates journal with `sessions_completed: 1`, topic_coverage for "Loggly monitoring best practices" (`searches_completed: 1`, `findings_stored: 2`, `sources_visited` with 4 URLs and their root domains)
+10. **JOURNAL UPDATE:** `vault_set("learning:ops-team:learner:journal", ...)` -- creates journal with `sessions_completed: 1`, topic_coverage for "Loggly monitoring best practices" (`searches_completed: 1`, `findings_stored: 2`, `sources_visited` with 4 URLs and their root domains)
 
 **Session 2 -- Topic Discovery + Source Contradiction**
 
 1. Schedule trigger fires again (next night). Trigger is enabled (operator can disable via `disable_trigger` if needed)
-2. **JOURNAL READ:** `vault_get("learning:journal")` returns existing journal from Session 1
+2. **JOURNAL READ:** `vault_get("learning:ops-team:learner:journal")` returns existing journal from Session 1
 3. **SCOPE-DERIVED TOPICS:** Re-read `scope_keywords` from SQLite. Scope still includes `["monitoring", "loggly", "incident-response"]`. Journal shows "Loggly monitoring best practices" partially explored -- discover new sub-topic "Loggly alert endpoint configuration" within scope domain
 4. **WEB DISCOVERY:** Searches for "Loggly alert endpoint configuration":
    - `web_fetch("https://docs.loggly.com/docs/alert-endpoints")` -- new URL, fetched
@@ -931,12 +993,12 @@ Bootstrap creates an **active** `learning-cycle` trigger for every team with rea
    - Contradiction count >= 3 -- `blog.example.com` added to **deprioritized sources** list (canonical URL: `blog.example.com`, 90-day expiry: `2026-07-06`)
    - Mirror detection: `blog-example.mirror.io` identified as mirror of `blog.example.com` via content fingerprint -- also deprioritized
 7. **STORAGE:** Medium-confidence finding stored as lesson. Previous low-confidence reference from `blog.example.com` unchanged (already stored as reference)
-8. **JOURNAL UPDATE:** `vault_set("learning:journal", ...)` -- `searches_completed` incremented, new sources added, deprioritized sources list updated with `blog.example.com` entry
+8. **JOURNAL UPDATE:** `vault_set("learning:ops-team:learner:journal", ...)` -- `searches_completed` incremented, new sources added, deprioritized sources list updated with `blog.example.com` entry
 
 **Session 3 -- Duration Timeout + Graceful Exit**
 
 1. Schedule trigger fires (next night). `max_duration_minutes: 30` budget starts
-2. **JOURNAL READ:** `vault_get("learning:journal")` returns journal from Session 2 with deprioritized sources list
+2. **JOURNAL READ:** `vault_get("learning:ops-team:learner:journal")` returns journal from Session 2 with deprioritized sources list
 3. **SCOPE-DERIVED TOPICS:** Re-read `scope_keywords`. Two topics to explore this session: "incident response automation patterns" (new) and "Loggly log parsing custom rules" (continuation)
 4. **TOPIC 1 -- "incident response automation patterns":**
    - `web_fetch("https://www.pagerduty.com/resources/learn/incident-response/")` -- fetched
@@ -949,7 +1011,7 @@ Bootstrap creates an **active** `learning-cycle` trigger for every team with rea
    - In-progress fetch completes (no mid-request abort), result processed and stored
    - Remaining searches for this topic abandoned -- journal records partial progress
 6. **GRACEFUL EXIT:** Session ends cleanly. No data loss -- all completed fetches are stored, journal reflects actual progress
-7. **JOURNAL UPDATE:** `vault_set("learning:journal", ...)` -- `sessions_completed: 3`, partial progress for "Loggly log parsing custom rules" recorded, deprioritized source `blog.example.com` was skipped (confirmed in journal)
+7. **JOURNAL UPDATE:** `vault_set("learning:ops-team:learner:journal", ...)` -- `sessions_completed: 3`, partial progress for "Loggly log parsing custom rules" recorded, deprioritized source `blog.example.com` was skipped (confirmed in journal)
 
 ### Corroboration Confidence
 
@@ -972,7 +1034,7 @@ Confidence is determined solely by cross-domain corroboration count. A finding f
 
 ### Failure: Journal Corrupted
 
-`vault_get("learning:journal")` returns unparseable data (corrupted JSON, schema mismatch).
+`vault_get("learning:ops-team:learner:journal")` returns unparseable data (corrupted JSON, schema mismatch).
 - --> Non-fatal: treated as first run -- initialize empty journal
 - --> Existing memories in SQLite prevent duplicate storage (deterministic key format `learn:{topic_slug}:{claim_hash}` + `memory_search` dedup check)
 - --> Topic coverage and progression history lost, but no incorrect data injected
@@ -983,6 +1045,8 @@ Confidence is determined solely by cross-domain corroboration count. A finding f
 ```mermaid
 sequenceDiagram
     participant Cron as Schedule Trigger
+    participant Orch as Orchestrator
+    participant SA as learner Subagent
     participant Skill as learning-cycle skill
     participant DB as SQLite (scope_keywords)
     participant Vault as vault_get / vault_set
@@ -990,9 +1054,11 @@ sequenceDiagram
     participant Mem as memory_save / memory_search
 
     Note over Cron,Mem: Session 1: Scope-Derived Discovery
-    Cron->>Skill: Trigger fires
+    Cron->>Orch: delegateTask(team, task, subagent="learner")
+    Orch->>SA: invoke learner (deterministic routing)
+    SA->>Skill: follow learning-cycle.md steps
     Skill->>Skill: Verify 6-tool bundle available
-    Skill->>Vault: vault_get("learning:journal")
+    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
     Vault-->>Skill: empty (first run)
     Skill->>DB: Read scope_keywords
     DB-->>Skill: ["monitoring", "loggly", "incident-response"]
@@ -1003,11 +1069,11 @@ sequenceDiagram
     Skill->>Skill: Cross-domain corroboration: 3 domains → high, 1 domain → low
     Skill->>Mem: memory_save(type:lesson) for high-confidence (3+ domains)
     Skill->>Mem: memory_save(type:reference) for low-confidence (1 domain)
-    Skill->>Vault: vault_set("learning:journal", {sessions:1, sources_visited:...})
+    Skill->>Vault: vault_set("learning:ops-team:learner:journal", {sessions:1, sources_visited:...})
 
     Note over Cron,Mem: Session 2: Contradiction → Deprioritized Source
     Cron->>Skill: Trigger fires
-    Skill->>Vault: vault_get("learning:journal")
+    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
     Vault-->>Skill: Journal from Session 1
     Skill->>DB: Read scope_keywords
     Skill->>Web: Search new sub-topic, skip cached URLs
@@ -1016,11 +1082,11 @@ sequenceDiagram
     Skill->>Skill: Detect contradiction: blog.example.com claims contradicted 3x
     Skill->>Skill: Mirror detection: blog-example.mirror.io → same content
     Skill->>Mem: memory_save(type:lesson) for medium-confidence
-    Skill->>Vault: vault_set("learning:journal", {deprioritized: blog.example.com, expiry: 90d})
+    Skill->>Vault: vault_set("learning:ops-team:learner:journal", {deprioritized: blog.example.com, expiry: 90d})
 
     Note over Cron,Mem: Session 3: Duration Timeout + Graceful Exit
     Cron->>Skill: Trigger fires (max_duration: 30 min)
-    Skill->>Vault: vault_get("learning:journal")
+    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
     Vault-->>Skill: Journal with deprioritized sources
     Skill->>DB: Read scope_keywords
     Skill->>Web: Fetch topic 1 (blog.example.com skipped — deprioritized)
@@ -1030,8 +1096,27 @@ sequenceDiagram
     Skill->>Skill: Duration checkpoint exceeded (30 min)
     Web-->>Skill: In-progress fetch completes (no mid-request abort)
     Skill->>Mem: memory_save for completed fetch
-    Skill->>Vault: vault_set("learning:journal", {sessions:3, partial_progress:...})
+    Skill->>Vault: vault_set("learning:ops-team:learner:journal", {sessions:3, partial_progress:...})
     Note over Skill: Graceful exit — remaining searches abandoned
+
+    Note over Cron,Mem: Failure: Web Tools Unavailable
+    Cron->>Skill: Trigger fires
+    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
+    Vault-->>Skill: Journal loaded
+    Skill->>Web: web_fetch(...)
+    Web-->>Skill: Network error / service down
+    Note over Skill: Task fails — journal NOT updated
+    Skill-->>Orch: Error: web tools unavailable
+    Note over Orch: Circuit breaker increments (3x → auto-disable)
+
+    Note over Cron,Mem: Failure: Journal Corrupted
+    Cron->>Skill: Trigger fires
+    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
+    Vault-->>Skill: Unparseable JSON
+    Note over Skill: Non-fatal: treat as first run
+    Skill->>Skill: Initialize empty journal
+    Skill->>Mem: memory_search for dedup (existing memories prevent duplicates)
+    Note over Skill: Proceeds normally — topic coverage/progression lost but no incorrect data
 ```
 
 ---
@@ -1061,14 +1146,14 @@ sequenceDiagram
 
 ### Happy Path
 
-1. Schedule trigger fires `reflection-cycle` skill for the operations team at 3 AM (see [[Triggers#Reflection Trigger]])
+1. Schedule trigger `reflection-cycle-learner` fires the `reflection-cycle` skill for the `learner` subagent in the operations team at 3 AM (see [[Triggers#Reflection Trigger]]). Orchestrator routes directly to the subagent (deterministic routing per ADR-40).
 2. **READINESS GATES:** Skill checks `bootstrapped=1`, `scope_keywords` present, and required tool bundle (`vault_get`, `vault_set`, `memory_save`, `memory_search`, `memory_list`, `list_completed_tasks`). All gates pass -- proceed
-3. **JOURNAL READ:** `vault_get("reflection:journal")` returns previous journal with `next_focus: "task completion time"`
+3. **JOURNAL READ:** `vault_get("reflection:ops-team:learner:journal")` returns previous journal with `next_focus: "task completion time"`
 4. **EVIDENCE GATHER:** `list_completed_tasks` retrieves last 50 completed tasks. Pattern analysis identifies 12 tasks with >10 min completion time for simple queries
 5. **DIAGNOSE:** Highest-impact issue: slow response template loading adds ~3 min per task. Evidence: 12/50 tasks affected
 6. **PROPOSE:** Draft change: add early-exit to response template skill when input matches a known pattern. Before/after comparison shows expected 60% reduction in affected task completion time
-7. **APPLY:** Change submitted through evolution flow (governance enforced). Parent approves via standard evolution guardrails
-8. **JOURNAL UPDATE:** `vault_set("reflection:journal", ...)` records diagnosis, proposal, outcome (applied), next focus ("error rate patterns")
+7. **APPLY:** Subagent escalates proposal to orchestrator for confirmation (propose+confirm model per ADR-40). Orchestrator reviews, approves, and applies the change via Edit tool with governance enforcement
+8. **JOURNAL UPDATE:** `vault_set("reflection:ops-team:learner:journal", ...)` records diagnosis, proposal, outcome (applied), next focus ("error rate patterns")
 
 ### Edge Case: No Actionable Issue
 
@@ -1083,6 +1168,48 @@ sequenceDiagram
 2. Readiness gate check: `list_completed_tasks` not in team's `allowed_tools`
 3. Skill logs warning: `"Reflection skipped: missing tool list_completed_tasks"`
 4. Exit without error. Trigger remains active for next firing
+
+```mermaid
+sequenceDiagram
+    participant TE as Trigger Engine
+    participant Orch as Orchestrator
+    participant SA as Subagent (learner)
+    participant Skill as reflection-cycle skill
+    participant Tasks as list_completed_tasks
+    participant Vault as team_vault
+    participant Gov as Governance
+
+    TE->>Orch: reflection-cycle-learner fires (3 AM)
+    Orch->>SA: Route to learner (deterministic)
+
+    alt Readiness gates pass
+        SA->>Skill: Follow reflection-cycle.md steps
+
+        Skill->>Vault: vault_get("reflection:ops-team:learner:journal")
+        Vault-->>Skill: Previous journal (next_focus: "task completion time")
+
+        Skill->>Tasks: list_completed_tasks (last 50)
+        Tasks-->>Skill: Task outcomes with duration data
+
+        alt Actionable issue found
+            Note over Skill: Diagnose: slow template loading (12/50 tasks)
+            Skill->>SA: Propose: add early-exit to template skill
+            SA->>Orch: escalate() proposal for confirmation
+            Orch->>Gov: Governance check (scope, cooldown)
+            Gov-->>Orch: Approved
+            Orch->>SA: Apply change via Edit tool
+            SA->>Skill: Change applied
+            Skill->>Vault: vault_set("reflection:ops-team:learner:journal", {applied, next_focus})
+        else No actionable issue
+            Note over Skill: All tasks within normal parameters
+            Skill->>Vault: vault_set("reflection:ops-team:learner:journal", {no_action, next_focus unchanged})
+        end
+    else Tool missing (e.g., list_completed_tasks)
+        SA->>Skill: Readiness gate check
+        Skill-->>SA: warn("Reflection skipped: missing tool")
+        Note over SA: Exit without error. Trigger remains active.
+    end
+```
 
 ---
 
@@ -1110,3 +1237,71 @@ sequenceDiagram
 2. No tasks exceed either threshold
 3. Logged at `debug` level: "Stall detection scan clean"
 4. No alerts generated
+
+```mermaid
+sequenceDiagram
+    participant SD as Stall Detector
+    participant DB as task_queue (SQLite)
+    participant Log as Logger
+    participant Ch as Channel Adapter
+    participant Main as Main Agent
+    participant User
+
+    loop Every 10 minutes
+        SD->>DB: Query pending >1hr, pending/running >24hr
+        alt Stalled task found (<24hr)
+            DB-->>SD: task_id=42, ops-team, pending, 2hr 15min
+            SD->>Log: warn("Stalled task", {task_id, team, age})
+            alt sourceChannelId present
+                SD->>Ch: Route warning to originating channel
+            else No sourceChannelId (schedule-triggered)
+                SD->>Main: escalate() warning to parent team
+            end
+            Note over SD: Next scan: re-check same task
+        else Stalled task found (>24hr)
+            DB-->>SD: task_id=99, research-team, running, 25hr
+            SD->>Log: error("Critical stall", {task_id, team, age})
+            SD->>Main: escalate() through hierarchy
+            Main->>User: "Task stalled >24hr in research-team"
+        else Clean scan
+            DB-->>SD: No tasks exceed thresholds
+            SD->>Log: debug("Stall detection scan clean")
+        end
+    end
+```
+
+---
+
+## User → Fix Flow
+
+When a user reports an issue, the fix flows through the full 5-layer hierarchy: Main → Orchestrator → Subagent → Skill → Plugin.
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Main as Main Agent
+    participant Orch as Team Orchestrator
+    participant SA as Subagent
+    participant SK as Skill
+    participant PL as Plugin
+
+    User->>Main: "Loggly alerts aren't working"
+    Note over Main: Routes only. Identifies ops-team.
+    Main->>Orch: delegate_task("ops-team", "Fix loggly alert issue")
+
+    Note over Orch: Reads subagent defs → picks loggly-monitor
+
+    Orch->>SA: invoke loggly-monitor subagent
+    Note over SA: Context loaded: loggly-monitor.md + skills + task
+
+    SA->>SK: follow alert-check skill steps
+    SK->>PL: loggly_fetch.ts → fetch recent alerts
+    PL-->>SK: alert data
+    SK->>PL: classify_entries.ts → analyze
+    PL-->>SK: classification
+    SK-->>SA: diagnosis complete
+
+    SA-->>Orch: "Fixed: alert threshold was misconfigured"
+    Orch-->>Main: result
+    Main-->>User: "Fixed. Alert threshold in loggly was misconfigured."
+```

@@ -174,24 +174,24 @@ Browse team vault entries with enforced secret protection.
 
 ### 9. Learning Status
 
-Monitor autonomous learning cycle progression.
+Monitor autonomous learning cycle progression. Learning triggers are per subagent (ADR-40), not per team — the dashboard aggregates across subagents within a team.
 
-- Filter by team name
-- Trigger state per team: displays whether the learning trigger is **active** or **disabled** (matches trigger manager state)
-- Summary panel: `sessions_completed`, `last_run` timestamp, total findings stored across all topics
+- Filter by team name, then by subagent
+- Trigger state per subagent: displays whether `learning-cycle-{subagent}` is **active** or **disabled** (matches trigger manager state)
+- Summary panel per subagent: `sessions_completed`, `last_run` timestamp, total findings stored across all topics
 - Topic coverage table: one row per learning topic showing `last_searched`, `searches_completed`, `findings_stored`, `findings_discarded`, `consecutive_no_findings`, `next_focus` (if set)
 - Corroboration confidence per finding: displays corroboration count and confidence level (single/partial/corroborated)
 - Exhausted topics visually flagged (dimmed row, "exhausted" badge when `consecutive_no_findings >= 3`)
 - Deprioritized sources: count displayed in summary panel; expandable list showing URL, reason, and `since` timestamp
 - Sources visited expandable per topic: URL, `last_fetched`, `yielded_finding` status
-- Per-team readiness gate status: displays whether each gate (tool bundle, `bootstrapped=1`, `scope_keywords`) is satisfied or blocking. See [[Architecture-Decisions#ADR-35]]
-- Click-through to full journal via `/api/v1/learning/:team/journal`
+- Per-subagent readiness gate status: displays whether each gate (tool bundle, `bootstrapped=1`, `scope_keywords`) is satisfied or blocking. See [[Architecture-Decisions#ADR-35]]
+- Click-through to full journal via `/api/v1/vault/:team/learning:{team}:{subagent}:journal`
 
 #### Reflection Status
 
-- Trigger state per team: **active** or **disabled**
+- Trigger state per subagent: `reflection-cycle-{subagent}` **active** or **disabled**
 - Last reflection run: timestamp, diagnosis summary, outcome (change applied / skipped)
-- Reflection journal viewer: click-through to vault journal via `/api/v1/vault/:team/reflection:journal`
+- Reflection journal viewer: click-through to vault journal via `/api/v1/vault/:team/reflection:{team}:{subagent}:journal`
 - See [[Architecture-Decisions#ADR-37]]
 
 #### Stall Detection Monitor

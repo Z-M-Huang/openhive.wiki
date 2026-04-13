@@ -93,7 +93,7 @@ Each active topic gets its own `handleMessage()` / `streamText()` session runnin
 
 **Shared system prompt, separate histories.** All topic sessions for the same channel share the same system prompt (identity, rules, skills). However, each session's conversation history is scoped to its topic, loaded from `channel_interactions` rows where `topic_id` matches. This prevents context contamination between topics while keeping the agent's capabilities consistent.
 
-**Main-team maintenance sessions.** The main team uses topic sessions for internal maintenance operations such as reflection cycles and other governance triggers. These maintenance sessions are schedule-triggered, do not originate from a channel, and their results remain in the task queue rather than being pushed to a channel. See [[Architecture-Decisions#ADR-37]] and [[Task-Workflow]].
+**Schedule-triggered sessions.** Schedule-triggered internal operations (learning, reflection) run as sessions on their target subagents (per ADR-40). These sessions are not topic-scoped — they follow the standard trigger execution path (see [[Triggers]]). The main agent has no learning or reflection triggers — it only routes. See [[Architecture-Decisions#ADR-37]] and [[Self-Evolution]].
 
 ---
 
@@ -126,7 +126,7 @@ The Discord adapter sends flat channel messages. Topics are tracked internally �
 
 **Notification routing.** The combination of `sourceChannelId` and `topicId` provides complete routing information. The `sourceChannelId` identifies which adapter and channel to deliver to, and the `topicId` identifies which topic session (and therefore which conversation stream) receives the notification. See [[Channel-Adapters]] for the base notification routing mechanism.
 
-**Triggers.** Triggers carry the `topic_id` from the task that created them. When a trigger fires and generates a notification, it routes to the originating topic. If the trigger was created outside of any topic context (e.g., during system initialization), `topic_id` is `null` and the notification routes to the channel's default stream.
+**Triggers.** Keyword and message triggers carry routing context (`sourceChannelId` and `topicId`) from the event that fired them. Schedule triggers have no channel or topic context — they are non-notifying by default. If a schedule-triggered task needs attention, it uses `escalate()` to notify its parent (see [[Triggers#Notification Routing & Policy]]).
 
 **Prompt cache.** Topic threading does not affect prompt caching. The static system prompt prefix (identity, rules, skills) is the same across all topic sessions for a channel. Each session benefits from the cached prefix independently. See [[Request-Processing]] for prompt caching details.
 
@@ -134,7 +134,7 @@ The Discord adapter sends flat channel messages. Topics are tracked internally �
 
 ## Edge Cases
 
-**Multi-topic messages.** A user message may reference multiple active topics (e.g., "How does the auth feature affect the deployment?"). The multi-topic classifier (`classifyTopics()`) can route a single message to multiple topics simultaneously. Each matched topic's session processes the message independently and returns its own response. The `TopicSessionManager` ensures same-topic requests are serialized while different topics run in parallel. If the classifier cannot determine relevant topics, it falls back to creating a new one.
+**Multi-topic messages.** A user message may reference multiple active topics (e.g., "How does the auth feature affect the deployment?"). **Future capability.** Multi-topic fan-out is not currently implemented — the classifier routes each message to a single topic. The `TopicSessionManager` ensures same-topic requests are serialized while different topics run in parallel. If the classifier cannot determine a relevant topic, it falls back to creating a new one.
 
 **Maximum concurrent topics.** A configurable limit (default: **5**) caps the number of active topics per channel. When the limit is reached, new topic creation is rejected and the user is informed which topics are active, with a suggestion to close finished topics. The limit prevents unbounded resource consumption from parallel sessions.
 

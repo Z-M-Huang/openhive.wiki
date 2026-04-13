@@ -16,12 +16,12 @@ Triggers are created and managed via 6 inline AI SDK tools (defined in trigger-t
 
 | Tool | Purpose | Who Can Call |
 |---|---|---|
-| `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?, overlap_policy?)` | Create a new trigger in `pending` state | Parent of target team |
+| `create_trigger(team, name, type, config, task, subagent?, skill?, max_turns?, failure_threshold?, overlap_policy?)` | Create a new trigger in `pending` state. `subagent` is optional — if set, orchestrator routes directly; if null, orchestrator decides. `skill` requires `subagent` to be set (prevents direct skill addressing). | Parent of target team |
 | `enable_trigger(team, trigger_name)` | Activate a pending or disabled trigger and register its handler | Parent of target team |
 | `disable_trigger(team, trigger_name)` | Deactivate a trigger and unregister its handler | Parent of target team |
 | `list_triggers(team)` | List all triggers and their states for a team | Parent of target team |
 | `test_trigger(team, trigger_name, max_turns?)` | Fire a trigger once for testing without changing its state. Returns `taskId`. | Parent of target team |
-| `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?, overlap_policy?)` | Update trigger config, task, or settings without recreating | Parent of target team |
+| `update_trigger(team, trigger_name, config?, task?, subagent?, skill?, max_turns?, failure_threshold?, overlap_policy?)` | Update trigger config, task, targeting, or settings without recreating | Parent of target team |
 
 ### Trigger State Machine
 
@@ -60,7 +60,8 @@ Triggers are persisted in the SQLite `trigger_configs` table:
 | `type` | TEXT | `schedule`, `keyword`, or `message` |
 | `config` | TEXT (JSON) | Type-specific config (e.g., `{"cron": "0 9 * * *"}`) |
 | `task` | TEXT | Task to enqueue when trigger fires |
-| `skill` | TEXT | Optional skill reference |
+| `subagent` | TEXT | Optional target subagent name. If set, orchestrator routes directly (deterministic). If null, orchestrator decides via LLM. `skill` requires `subagent` to be set. |
+| `skill` | TEXT | Optional skill reference. May only be set when `subagent` is also set (prevents direct skill addressing per ADR-40). |
 | `state` | TEXT | `pending`, `active`, or `disabled` |
 | `max_turns` | INTEGER | Max SDK turns for the triggered task (default: 100) |
 | `failure_threshold` | INTEGER | Consecutive failures before circuit breaker trips (default: 3) |
@@ -87,9 +88,42 @@ There is no file scanning at startup. All trigger state lives in SQLite and surv
 
 1. Engine loads active triggers from SQLite at startup via `loadFromStore()`
 2. Registers handlers per trigger type: `node-cron` for schedules, pattern matchers for keywords/messages
-3. When a trigger fires, the engine calls `delegateTask(team, task)` to enqueue in SQLite task queue
-4. Deduplication is enforced via SQLite — event IDs with TTLs prevent duplicate processing
-5. Rate limiting per trigger source prevents runaway execution
+3. When a trigger fires, the engine calls `delegateTask(team, task, subagent?, skill?)` to enqueue in SQLite task queue. If the trigger has a `subagent` field, it is passed through to the task.
+4. The orchestrator dequeues the task. If `subagent` is set, it routes directly to that subagent (deterministic, no LLM cost). If `subagent` is null, the orchestrator reads subagent definitions and selects via LLM reasoning.
+5. Deduplication is enforced via SQLite — event IDs with TTLs prevent duplicate processing
+6. Rate limiting per trigger source prevents runaway execution
+
+### Trigger Execution Sequence
+
+```mermaid
+sequenceDiagram
+    participant TE as Trigger Engine
+    participant TQ as Task Queue (SQLite)
+    participant Orch as Team Orchestrator
+    participant SA as Target Subagent
+    participant SK as Skill
+    participant PL as Plugin
+
+    TE->>TQ: delegateTask(team, task, subagent="learner", skill="learning-cycle")
+    TQ->>Orch: dequeue task (includes subagent + skill)
+    Note over Orch: subagent is pre-determined — no LLM routing needed
+    Orch->>SA: invoke "learner" subagent with task prompt
+    Note over SA: Context: learner.md + learning-cycle.md + task prompt
+    SA->>SK: follow learning-cycle.md steps
+    SK->>PL: web_fetch, vault_set, memory_save...
+    PL-->>SK: results
+    SK-->>SA: cycle complete
+    SA-->>Orch: result text
+```
+
+### Subagent Targeting Model
+
+- `team` remains required (routing container). `subagent` is a nullable addition — it does NOT replace `team`.
+- If `subagent` is set → orchestrator routes directly to that subagent (deterministic, no LLM cost)
+- If `subagent` is null → orchestrator reads subagent definitions and decides via LLM reasoning
+- **Constraint:** `skill` may only be provided when `subagent` is also provided (prevents direct skill addressing per ADR-40)
+- Learning/reflection triggers always specify `subagent` (deterministic nightly routing)
+- Keyword/message triggers may leave `subagent` null (orchestrator decides based on content)
 
 ## Per-Team Registry
 
@@ -221,9 +255,9 @@ The JSON block is **extracted and stripped** from the stored result text, so cha
 
 ### Learning Trigger
 
-A learning trigger drives the autonomous learning cycle for a team. Bootstrap creates an **active** learning trigger with readiness gates for every team (including the main team). See [[Architecture-Decisions#ADR-35]].
+A learning trigger drives the autonomous learning cycle for a specific subagent within a team. Bootstrap creates **active** learning triggers per subagent, with readiness gates checked at runtime (see [[Architecture-Decisions#ADR-35]]). The parent creates and manages learning triggers per subagent — subagents cannot create their own learning triggers. Each trigger specifies the target subagent explicitly for deterministic routing (ADR-40).
 
-Bootstrap creates a `learning-cycle` schedule trigger for each team, configured with a nightly cron at 2 AM base time and per-team jitter (0–30 minutes, derived deterministically from a hash of the team name).
+Bootstrap creates a learning trigger per subagent, named `learning-cycle-{subagent}` (e.g., `learning-cycle-learner`), configured with a nightly cron at 2 AM base time and per-team jitter (0–30 minutes, derived deterministically from a hash of the team name). The per-subagent naming avoids collision with the trigger name uniqueness constraint (unique per team). Main agent has NO learning trigger, NO subagents — it only routes.
 
 #### Runtime Readiness Gates
 
@@ -237,12 +271,11 @@ If any gate fails, the skill logs a warning and exits without error. The trigger
 
 This creates a nightly trigger (every day at 2am base time) with per-team jitter. The jitter is a 0–30 minute offset derived deterministically from a hash of the team name, so each team fires at a stable but slightly different time. This prevents all teams from firing simultaneously and creating a burst of web requests.
 
-**Parent-only management.** The parent enables, disables, and updates the learning trigger. The team itself cannot modify its own learning schedule.
+**Parent-only management.** The parent creates, enables, disables, and updates learning triggers per subagent. Subagents cannot create or modify their own learning triggers. If a subagent determines that its learning cycle needs adjustment (different schedule, different focus areas), it uses `escalate()` to request the change from the orchestrator.
 
-- `enable_trigger(team, "learning-cycle")` — activates the trigger so it fires on the next scheduled time
-- `disable_trigger(team, "learning-cycle")` — stops future firings; if a learning session is currently in progress, it completes, but the next scheduled firing does not occur
-
-If the team determines it needs a schedule change or different focus areas, it uses `escalate()` to request the adjustment from its parent.
+- `create_trigger(team, "learning-cycle-learner", ..., subagent="learner", skill="learning-cycle")` — creates a learning trigger targeting a specific subagent
+- `enable_trigger(team, "learning-cycle-learner")` — activates the trigger so it fires on the next scheduled time
+- `disable_trigger(team, "learning-cycle-learner")` — stops future firings; if a learning session is currently in progress, it completes, but the next scheduled firing does not occur
 
 **Non-notifying by default.** Schedule triggers have no `sourceChannelId`, so learning cycle results are not pushed to any channel. Results are stored in the task queue and the vault journal. This prevents routine learning activity from generating noise in communication channels.
 
@@ -250,9 +283,9 @@ If the team determines it needs a schedule change or different focus areas, it u
 
 ### Reflection Trigger
 
-A reflection trigger drives the self-reflection cycle for a team. Bootstrap creates an **active** reflection trigger for every team. See [[Architecture-Decisions#ADR-37]].
+A reflection trigger drives the self-reflection cycle for a specific subagent within a team. Bootstrap creates **active** reflection triggers per subagent. See [[Architecture-Decisions#ADR-37]], [[Architecture-Decisions#ADR-40]].
 
-Bootstrap creates a `reflection-cycle` schedule trigger for each team, configured with a nightly cron at 3 AM base time (one hour after learning) with the same per-team jitter pattern.
+Bootstrap creates a reflection trigger per subagent, named `reflection-cycle-{subagent}` (e.g., `reflection-cycle-learner`), configured with a nightly cron at 3 AM base time (one hour after learning) with the same per-team jitter pattern. Main agent has NO reflection trigger.
 
 This creates a nightly trigger (every day at 3 AM base time) with per-team jitter, one hour after the learning trigger. Readiness gates apply identically to the learning trigger (tool bundle + `bootstrapped=1`). The reflection skill requires: `vault_get`, `vault_set`, `memory_save`, `memory_search`, `memory_list`, `list_completed_tasks`. **Max duration: 15 minutes.** See [[Self-Evolution#Self-Reflection]].
 

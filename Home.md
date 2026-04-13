@@ -1,10 +1,10 @@
-# OpenHive v4
+# OpenHive
 
-AI agent orchestration platform with a hierarchical team structure. User talks to an assistant via messaging channels. The assistant manages a tree of autonomous teams — each team is an AI SDK session with its own rules, skills, and capabilities.
+AI agent orchestration platform with a hierarchical team structure. User talks to an assistant via messaging channels. The main agent delegates to autonomous teams — each team has an orchestrator, subagents, skills, and plugins running as AI SDK sessions.
 
 ## Architecture
 
-OpenHive v4 is a rules-first system. Behavior is defined in markdown rule files. Code handles only what rules cannot: channel I/O, invariant enforcement, and session lifecycle.
+OpenHive is a rules-first system. Behavior is defined in markdown rule files. Code handles only what rules cannot: channel I/O, invariant enforcement, and session lifecycle.
 
 - **Minimal TypeScript** — channels, control plane, tool guards, triggers (grows with features)
 - **~50-100 rule files** (agent behavior, team policies, skills, escalation)
@@ -14,13 +14,23 @@ See [[Architecture]] for the full technical reference.
 
 ## Core Concepts
 
+**Execution hierarchy (5 layers):**
+
+| Layer | Description |
+|---|---|
+| **Main Agent** | Routes user requests to child teams. No subagents, no skills, no direct execution. |
+| **Team Orchestrator** | Manages subagents within a team. Never invokes skills directly (ADR-40). |
+| **Subagent** | Perspective within a team. Follows skills. Owns learning/reflection cycles. Proposes changes, escalates for confirmation. |
+| **Skill** | Step-by-step procedure in markdown. Orchestrates plugins via `## Required Tools`. Pure orchestration — no raw API calls (ADR-39). |
+| **Plugin** | Executable TypeScript tool for a single external operation. |
+
+**Cross-cutting concepts:**
+
 | Concept | Description |
 |---|---|
-| **Team** | An autonomous unit with its own rules, skills, secrets, and directory. Runs as an AI SDK `streamText()` session. |
-| **Organization Tools** | The control plane. Inline AI SDK `tool()` definitions that manage team hierarchy, messaging, escalation, task queues, and routing metadata. |
-| **Rules** | Markdown files that define behavior. Three types: global rules, `org-rules/` (cascade to sub-teams), and `team-rules/` (team-only). |
-| **Skills** | Step-by-step procedures in markdown. Agents follow skills for known tasks. Skills evolve independently. |
-| **Triggers** | Events that dispatch tasks: schedules, messages, keywords. Managed via inline tools, stored in SQLite. |
+| **Organization Tools** | Control plane: hierarchy, messaging, escalation, task queues. Inline AI SDK `tool()` definitions. |
+| **Rules** | Markdown files defining behavior. Three tiers: system, org, team. |
+| **Triggers** | Events that dispatch tasks to subagents: schedules, messages, keywords. Stored in SQLite. |
 
 ## Documentation
 

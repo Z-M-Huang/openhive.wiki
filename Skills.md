@@ -21,10 +21,9 @@ Skill files live in `.run/teams/{name}/skills/`, one markdown file per skill (e.
 
 ## Who Can Use Skills
 
-- **Orchestrators** can invoke skills directly when they handle a task themselves rather than delegating.
-- **Subagents** reference skills in their definition. The skill content is loaded into the subagent's context.
+Subagents follow skills. The orchestrator delegates to a subagent, which loads the appropriate skill into its context. Orchestrators never invoke skills directly (ADR-40).
 
-This means a single `deploy.md` skill can be used by both the orchestrator (for simple deploys) and the `devops` subagent (for complex deploys requiring focused attention).
+A single `deploy.md` skill can be referenced by multiple subagents — e.g., both the `devops` and `release-manager` subagents can follow the same deploy skill.
 
 ## Skill Definition Format
 
@@ -93,11 +92,13 @@ A team can override a system skill by creating a file with the same name in its 
 When a team is first spawned, system skills are already available via the fallback resolution described above. The team can also create its own skills during the bootstrap process:
 
 1. The auto-queued bootstrap task instructs the team to read its init context and credentials
-2. Based on its purpose and scope, the team creates skill files tailored to its tasks
-3. For example, an operations team monitoring Loggly might create:
-   - `skills/check-logs.md` — procedure for querying the Loggly API
-   - `skills/generate-report.md` — procedure for creating status reports
-   - `skills/alert-check.md` — procedure for detecting anomalies
+2. Based on its purpose and scope, the team creates plugin tools, skill files, and subagent definitions:
+   - `plugins/loggly_fetch.ts` — plugin tool for querying the Loggly API
+   - `plugins/classify_entries.ts` — plugin tool for anomaly detection
+   - `skills/get-loggly-log.md` — skill wiring the loggly_fetch plugin
+   - `skills/alert-check.md` — skill wiring both plugins for monitoring
+   - `subagents/loggly-monitor.md` — subagent that follows the above skills
+3. Skills reference plugins via `## Required Tools`. Subagents reference skills in their `## Skills` section.
 
 During bootstrap, teams can also use `search_skill_repository` to search the Vercel skills ecosystem for relevant patterns, using existing skills as starting points rather than generating everything from scratch. See [[Skill-Repository]].
 
@@ -114,11 +115,14 @@ Skills and plugin tools serve complementary roles:
 
 Plugin tools do the mechanical work. Skills provide the judgment and sequencing that ties the mechanical work into a coherent procedure.
 
-### 3-Step Creation Workflow
+### 4-Step Creation Workflow
+
+**Plugin-first invariant (ADR-39):** Every external operation must be a registered plugin tool before a skill can reference it. Skills are orchestration only.
 
 1. **Search skills.sh** — call `search_skill_repository` to find existing skills matching the desired capability. Use matches >=60% as starting points.
 2. **Extract/create plugins** — identify the executable operations the skill needs (API calls, parsers, classifiers). Register each as a plugin tool via `register_plugin_tool({ tool_name, source_code })`.
 3. **Create skill** — write the skill markdown to `skills/{name}.md`, listing the plugin tools in `## Required Tools` and defining the orchestration steps.
+4. **Wire to subagent** — add the skill to the target subagent's `## Skills` section in `subagents/{name}.md`.
 
 ### Example: Monitoring Skill
 
@@ -136,28 +140,7 @@ Skills evolve independently from agent definitions. Changing a skill's steps doe
 
 ## Skill Import Flow
 
-When importing skills from skills.sh, the system follows a match-based decision flow:
-
-### Match Scenarios
-
-| Confidence | Scenario | Action |
-|------------|----------|--------|
-| ≥ 80% single | Exact match | Proceed to tool generation (AC-1) |
-| ≥ 80% multiple | Multiple exact matches | Present all, require user selection (AC-4) |
-| 60-79% | Partial match | Present with confidence %, offer "create from scratch" (AC-3) |
-| < 60% | No match | Create from scratch using team context (AC-2) |
-
-### Tool Generation
-
-Imported skills generate TypeScript plugin tools from their scripts (or from the H1 action verb for scriptless skills). Generated tools are verified, written to `plugins/`, and declared in the skill's `## Required Tools` section.
-
-For the complete tool generation flow, match decision tree, and scriptless skill handling, see [[Skill-Repository#Skill Adoption Flow]].
-
-When creating skills, agents first search the Vercel skills ecosystem (skills.sh) for existing matches. Skills scoring ≥60% similarity to the desired capability are downloaded in Vercel SKILL.md format, then tailored by the LLM to OpenHive's skill format (Purpose, Steps, Inputs, Outputs, Error Handling) and the user's specific needs. The adapted skill is written to `skills/` like any locally created skill.
-
-This leverages an ecosystem of 269+ reusable skills across 40+ coding agents without requiring a custom registry. When no match is found or skills.sh is unreachable, skills are created from scratch as described above.
-
-For the full adoption flow, format conversion, trust signals, and the `search_skill_repository` tool, see [[Skill-Repository]].
+When creating skills, agents search the Vercel skills ecosystem (skills.sh) for existing matches. Skills scoring ≥60% are downloaded and tailored to OpenHive format; below 60%, skills are created from scratch. For the full adoption flow, match decision tree, trust signals, tool generation, and the `search_skill_repository` tool, see [[Skill-Repository#Skill Adoption Flow]].
 
 ---
 

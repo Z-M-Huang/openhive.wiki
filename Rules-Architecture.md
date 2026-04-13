@@ -1,6 +1,6 @@
 # Rules Architecture
 
-Rules are the primary mechanism for defining and evolving agent behavior in OpenHive v4. Code enforces invariants (workspace boundaries, secret scoping, communication paths). Rules define everything else: what agents do, how they make decisions, what policies they follow, and how they improve over time.
+Rules are the primary mechanism for defining and evolving agent behavior in OpenHive. Code enforces invariants (workspace boundaries, secret scoping, communication paths). Rules define everything else: what agents do, how they make decisions, what policies they follow, and how they improve over time.
 
 **Core principle:** If behavior can be expressed as a rule, it is a rule -- not code.
 
@@ -135,7 +135,7 @@ The rule cascade is divided into a static prefix and a dynamic suffix to maximiz
 | Segment | Contents | Cache Behavior |
 |---|---|---|
 | Static prefix | System rules + admin org-rules (/data/rules/*.md) + tool usage guide + HTTP rules | Identical across all teams and sessions. Cached once, reused globally. |
-| Dynamic suffix | Core instructions (cwd), tool availability, credentials, ancestor org-rules, team org-rules, team-rules, skills, memory, conversation history | Varies per team and per message. Not cached. |
+| Dynamic suffix | Core instructions (cwd), tool availability, ancestor org-rules, team org-rules, team-rules, skills, memory, conversation history | Varies per team and per message. Not cached. Credentials are not in prompts — accessed at runtime via `vault_get`. |
 
 The boundary is the transition from admin org-rules to ancestor org-rules. Everything before is shared; everything after is team-specific.
 
@@ -159,7 +159,7 @@ Rule files are markdown. There is no required schema -- the agent reads them as 
 
 **Global ethics rule** -- Defines non-overridable constraints: no harmful content generation, no out-of-scope access, no fabrication, no plain-text secret handling, respect for user privacy. Includes an escalation fallback: when in doubt, escalate to parent.
 
-**Team orchestrator rule** -- Defines routing behavior for a parent team: handle simple tasks directly, delegate to matching subagents or child teams, escalate out-of-scope work. Includes task delivery standards (acceptance criteria, status updates) and escalation triggers.
+**Team orchestrator rule** -- Defines routing behavior for a parent team: always delegate tasks to matching subagents (ADR-40), delegate to child teams when appropriate, escalate out-of-scope work. Includes task delivery standards (acceptance criteria, status updates) and escalation triggers.
 
 **Team-specific rule** -- Defines conventions for a single team (e.g., component patterns, state management guidelines, accessibility requirements) that do not cascade to children.
 

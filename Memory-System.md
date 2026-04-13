@@ -76,7 +76,7 @@ graph TB
 | `identity` | "Is this something I discovered about my role?" | "I'm also responsible for monitoring the payment gateway" |
 | `lesson` | "Is this a generalizable insight from experience?" | "Never deploy on Fridays — caused incident #42" |
 | `decision` | "Does this commit to a specific action pattern?" | "We chose JWT with 1h expiry + refresh tokens" |
-| `context` | "Is this situational but currently active?" | "v4 migration is in progress, auth service is next" |
+| `context` | "Is this situational but currently active?" | "Auth service migration is in progress, payment gateway is next" |
 | `reference` | "Is this a pointer to external information?" | "Grafana dashboard at grafana.internal/d/api-latency" |
 | `historical` | "Is this a past event or completed work?" | "Q1 migration completed successfully on 2026-03-15" |
 

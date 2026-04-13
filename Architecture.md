@@ -1,6 +1,6 @@
-# OpenHive v4 Architecture
+# OpenHive Architecture
 
-OpenHive v4 is a rules-first agentic system. Behavior lives in markdown rules; infrastructure is minimal TypeScript built on the Vercel AI SDK 6 (`ai@^6`). Inline AI SDK organization tools act as the control plane, managing a uniform recursive hierarchy of agent teams running as `streamText()` sessions inside a single Docker container.
+OpenHive is a rules-first agentic system. Behavior lives in markdown rules; infrastructure is minimal TypeScript built on the Vercel AI SDK 6 (`ai@^6`). Inline AI SDK organization tools act as the control plane, managing a uniform recursive hierarchy of agent teams running as `streamText()` sessions inside a single Docker container.
 
 **Core principle:** If behavior can be expressed as a rule, it is a rule -- not code.
 
@@ -37,7 +37,7 @@ graph TB
             channels["Channel Adapters<br/>WebSocket / Discord"]
             trustgate["TrustGate<br/>Sender trust evaluation"]
             classifier["TopicClassifier<br/>(0 topics: skip, 1: agent evaluates,<br/>2+: lightweight LLM)"]
-            dashboard["Dashboard<br/>Read-only admin views"]
+            dashboard["Dashboard<br/>Admin views + limited mutations"]
             orgtools["Organization Tools (Inline)<br/>(Control Plane)"]
             skillrepo["Skill Repo Tool<br/>search_skill_repository"]
             hooks["Tool Guards + withAudit() Wrappers"]
@@ -50,11 +50,11 @@ graph TB
             main1["Main Agent Session — Topic 1<br/>cwd: .run/teams/main"]
             main2["Main Agent Session — Topic 2<br/>cwd: .run/teams/main"]
 
-            eng["Engineering Session<br/>cwd: .run/teams/engineering<br/>MCP: org"]
+            eng["Engineering Session<br/>cwd: .run/teams/engineering<br/>org tools"]
 
-            ops["Operations Session<br/>cwd: .run/teams/operations<br/>MCP: org"]
+            ops["Operations Session<br/>cwd: .run/teams/operations<br/>org tools"]
 
-            fe["Frontend Session<br/>cwd: .run/teams/frontend<br/>MCP: org"]
+            fe["Frontend Session<br/>cwd: .run/teams/frontend<br/>org tools"]
         end
 
         bootstrap --> orgtools
@@ -96,39 +96,57 @@ Key points:
 - **Channel adapters** -- the only component unique to the main agent. Everything else is uniform.
 - **Trigger Engine** -- fires tasks into the task queue on schedule, message, or keyword events.
 - **TrustGate** -- gates all inbound messages by sender trust level. Untrusted or unknown senders are rejected before reaching the classifier.
-- **Dashboard** -- read-only operational views for admins. Queries SQLite directly; no write path. See [[Admin-Dashboard]].
+- **Dashboard** -- operational views for admins. Queries SQLite directly. Two mutations only: trigger enable/disable toggle and plugin lifecycle actions (deprecate/remove). See [[Admin-Dashboard]].
 - **SQLite** -- durable workflow state (task queues, org tree, dedup). Sessions are disposable.
 
 ---
 
 ## Uniform Recursive Design
 
-Every team node in the hierarchy is structurally identical: a `streamText()` session with inline organization tools. The main agent differs from child teams in exactly one way -- it has channel adapters (WebSocket, Discord) attached.
+Every child team node is structurally identical: a `streamText()` session with inline organization tools, an orchestrator, subagents, skills, and plugins. The main agent differs from child teams in two ways: (1) it has channel adapters (WebSocket, Discord) attached, and (2) it has no subagents — it routes and delegates only (ADR-40).
 
 ```mermaid
 graph TD
-    main["Main Agent<br/>org-tools + channel adapters"]
+    main["Main Agent<br/>org-tools + channel adapters<br/>(routes only, no subagents)"]
     teamA["Team A<br/>org-tools"]
     teamB["Team B<br/>org-tools"]
-    ops["Operations<br/>org-tools + loggly-mcp"]
+
+    subgraph ops["Operations Team"]
+        orch_ops["Orchestrator"]
+        sa1["loggly-monitor<br/>(subagent)"]
+        sa2["incident-responder<br/>(subagent)"]
+        sk1["get-loggly-log.md"]
+        sk2["incident-response.md"]
+    end
+
     fe["Frontend<br/>org-tools"]
-    be["Backend<br/>org-tools + db-mcp"]
+    be["Backend<br/>org-tools"]
 
     main --> teamA
     main --> teamB
-    teamA --> ops
+    teamA --> orch_ops
+    orch_ops -->|"invokes"| sa1
+    orch_ops -->|"invokes"| sa2
+    sa1 -->|"follows"| sk1
+    sa2 -->|"follows"| sk2
     teamB --> fe
     teamB --> be
 ```
 
-Each node can:
+Each child team node can:
 
 - **Delegate down** -- send tasks to child teams
 - **Escalate up** -- send issues to its parent
 - **Spawn children** -- create new child teams on demand
-- **Use subagents** -- run focused subtasks within its own session
+- **Invoke subagents** -- the ONLY way tasks execute within a team. Orchestrators never handle tasks directly (ADR-40).
+
+The main agent can delegate down, escalate to the user, and spawn children — but it has no subagents and performs no direct task execution.
 
 Depth is unlimited. A one-layer deployment (main + workers) and a five-layer deployment use the same code paths.
+
+### User → Fix Flow
+
+For a complete walkthrough of how user requests flow through the full hierarchy (Main → Orchestrator → Subagent → Skill → Plugin), see [[Scenarios#User → Fix Flow]].
 
 ### Session Lifecycle
 
@@ -198,7 +216,7 @@ See [[Team-Configuration#Runtime Directory Structure]] for the per-team layout.
 | `/data/config/` | Admin | Provider profiles and channel config; mounted read-only |
 | `/data/rules/` | Admin | Org-level rules seeded by admin; not writable by agents |
 | `.run/openhive.db` | Runtime | SQLite: task queues, org tree, routing keywords, trigger dedup, trigger configs, channel interactions (24h retention, descendant-aware history for prompt injection), sender_trust, trust_audit_log, plugin_tools |
-| `.run/teams/{name}/` | Team (cwd) | Team directory and working directory; contains config, rules, skills, memory; tool guards enforce boundaries |
+| `.run/teams/{name}/` | Team (cwd) | Team directory and working directory; contains config, rules, skills, subagents, plugins; tool guards enforce boundaries |
 | `.run/teams/{name}/org-rules/` | Team + descendants | Rules that cascade to this team's sub-teams |
 | `.run/teams/{name}/team-rules/` | Team only | Rules for this team; do not cascade |
 | `.run/teams/{name}/subagents/` | Team | Agent identity definitions (WHO) |
@@ -234,7 +252,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | `sessions/ai-engine.ts` + `provider-registry.ts` | ~250 | AI SDK streamText() runner, multi-provider registry |
 | `sessions/tools/` (6 tools + guards + audit) | ~400 | Built-in Read/Write/Edit/Glob/Grep/Bash tools with inline security guards |
 | `sessions/skill-loader.ts` + `subagent-factory.ts` + `prompt-builder.ts` | ~250 | Load skills/*.md, create subagent tool definitions, assemble system prompt |
-| State persistence (SQLite + Drizzle ORM) | ~400 | 15+ tables: org_tree, scope_keywords, task_queue, trigger_dedup, log_entries, escalation_correlations, trigger_configs, channel_interactions, topics, memories, memory_chunks, embedding_cache, sender_trust, trust_audit_log, team_vault (+ FTS5 virtual table) |
+| State persistence (SQLite + Drizzle ORM) | ~400 | 15+ tables: org_tree, scope_keywords, task_queue, trigger_dedup, log_entries, escalation_correlations, trigger_configs, channel_interactions, topics, memories, memory_chunks, embedding_cache, sender_trust, trust_audit_log, team_vault, plugin_tools (+ FTS5 virtual table) |
 | `sessions/tools/skill-repo-tool.ts` | ~120 | `search_skill_repository` tool: queries Vercel skills ecosystem (skills.sh) for matching skills (see [[Skill-Repository]]) |
 | `topic-classifier.ts` | ~100 | Server-side topic classification for conversation threading (see [[Conversation-Threading]]) |
 | `topic-registry.ts` | ~80 | Topic lifecycle management, state transitions, SQLite persistence (see [[Conversation-Threading]]) |
@@ -244,7 +262,7 @@ Initial codebase is estimated at ~2,000-3,000 lines of TypeScript. This is a **s
 | `config/trust-policy.ts` | ~60 | Zod schema + loader for trust policy configuration from channels.yaml |
 | Trust tool handlers (3 tools) | ~100 | add_trusted_sender, revoke_sender_trust, list_trusted_senders — inline tool definitions |
 | System rules: `sender-trust.md` | ~30 | LLM decision framework for sender trust evaluation |
-| Dashboard API routes (`api/routes.ts`) | ~300 | Read-only HTTP endpoints for admin dashboard views |
+| Dashboard API routes (`api/routes.ts`) | ~300 | HTTP endpoints for admin dashboard views (read + trigger toggle + plugin lifecycle) |
 | Dashboard static files (`public/`) | — | Static HTML/CSS/JS assets for the dashboard UI |
 | Credential scrubbing + secrets | ~150 | `scrubSecrets()` + `scrubCredentialsFromContent()` in credential-scrubber.ts, `SecretString` class |
 | System rules: `tool-guidelines.md` | ~80 | LLM decision framework for tool selection (see [[Tool-Guidelines]]) |
@@ -268,7 +286,7 @@ The source tree is rooted at `src/` with these major areas:
 | Storage | `storage/database.ts`, `schema.ts`, `stores/*.ts` | SQLite + Drizzle ORM, 15+ tables |
 | Config | `config/loader.ts`, `validation.ts`, `trust-policy.ts` | YAML loaders with Zod validation |
 | Infrastructure | `logging/`, `secrets/`, `domain/`, `recovery/` | Structured logging, credential scrubbing, types, recovery |
-| Dashboard | `api/routes.ts`, `public/` | Read-only HTTP endpoints, static assets |
+| Dashboard | `api/routes.ts`, `public/` | HTTP endpoints (read + trigger toggle + plugin lifecycle), static assets |
 
 Guards are implemented as inline wrappers inside each tool's `execute()` function. Shared guard functions in `guards.ts` enforce hierarchy and capability invariants.
 
@@ -284,7 +302,7 @@ Guards are implemented as inline wrappers inside each tool's `execute()` functio
 | Tool restrictions | Deny-by-default via `activeTools` | Teams get explicit tool allowlists. Unlisted tools are excluded from `activeTools`. |
 | Invariant enforcement | Inline tool guards + tool handler validation + audit | Defense in depth. Guards are inside each tool's `execute()`. No single layer trusted alone. |
 | Behavior definition | Markdown rules with cascade | `system` prompt assembled from rule cascade + skills + memory. |
-| Agent hierarchy | Uniform recursive design | Every node is the same: a `streamText()` session with inline organization tools. Main differs only in channel adapters. |
+| Agent hierarchy | Uniform recursive design with main-agent exception (ADR-13, ADR-40) | Child teams are identical: orchestrator → subagents → skills → plugins. Main agent routes only (no subagents). |
 | Isolation model | Cooperative within trust boundary | Tool guards enforce cwd boundaries, governance, credential protection. Not OS-level. Explicit trust model. |
 | Secret management | api_key in providers.yaml | Providers declare `api_key` directly in `/data/config/providers.yaml`. No secret refs, no separate env files. |
 | Provider governance | Central approved profiles | Teams select from `/data/config/providers.yaml`. Multi-provider support via AI SDK registry (Anthropic, OpenAI, etc.). |
@@ -294,6 +312,8 @@ Guards are implemented as inline wrappers inside each tool's `execute()` functio
 | Skill discovery | Vercel skills ecosystem integration (ADR-26) | Search skills.sh → download SKILL.md → tailor to OpenHive format → test. See [[Skill-Repository]]. |
 | Conversation threading | Topic-based parallel sessions (ADR-27) | Server-side classification, per-topic `streamText()`, WebSocket multiplexing. See [[Conversation-Threading]]. |
 | Inbound trust model | TrustGate with per-sender policy (ADR-30) | All inbound messages gated by sender trust level before classification. Policy in channels.yaml, state in SQLite. Append-only audit log. |
-| Admin dashboard | Read-only operational views (ADR-31) | Static + API dashboard for admins. Queries SQLite directly. No write path, no authentication bypass. |
+| Admin dashboard | Operational views with limited mutations (ADR-31) | Static + API dashboard for admins. Queries SQLite directly. Two mutations: trigger toggle, plugin lifecycle. No authentication bypass. |
 | Autonomous learning | Scope-based discovery with session corroboration (ADR-33, ADR-35) | Learning topics derived from scope_keywords. Trigger-only control (nightly, active with readiness gates per ADR-35). Cross-domain corroboration replaces static trust tiers. See [[Self-Evolution]]. |
 | Team data storage | SQLite team_vault with write-access separation | Single credential store, preserves read-only secret invariant, enables generic team state |
+| Plugin-first invariant | Skills orchestrate plugins only (ADR-39) | Every external operation must be a registered plugin tool. Skills are pure orchestration — no raw API calls. |
+| Subagent-only execution | Orchestrators always delegate to subagents (ADR-40) | All task execution flows through subagents. Learning/reflection at subagent level. Propose+confirm for self-evolution. |

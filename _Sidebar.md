@@ -1,4 +1,4 @@
-**OpenHive v4**
+**OpenHive**
 
 - [[Home]]
 

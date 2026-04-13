@@ -44,7 +44,7 @@ Learning cycle operations (triggered by the `learning-cycle.md` system skill) pr
 
 - **Learning session start** -- logged at `info` level with team name, trigger source, and topics to explore.
 - **Finding stored** -- logged at `info` level when a new memory entry is created from a learning finding. Includes topic, source URL, confidence level, and memory type (`lesson` or `reference`).
-- **Journal updated** -- logged at `debug` level when the learning progression journal is written back to the vault via `vault_set("learning:journal", ...)`. Includes topics covered count and next focus topic.
+- **Journal updated** -- logged at `debug` level when the learning progression journal is written back to the vault via `vault_set("learning:{team}:{subagent}:journal", ...)`. Includes topics covered count and next focus topic.
 
 ### Reflection Cycle Events
 

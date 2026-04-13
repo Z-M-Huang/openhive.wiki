@@ -57,11 +57,31 @@ Self-evolution begins at team creation. When a team is spawned, it runs a bootst
 
 | Phase | Action |
 |---|---|
-| **Detect** | Agent encounters a problem or inefficiency during normal work |
-| **Propose** | Agent drafts a specific change: which file, current content, proposed content, and rationale |
-| **Validate** | Tool guards check authorization and scope (see [[#Governance Validation Layers]]) |
-| **Apply** | If approved, the change is written via the standard Edit tool with audit logging |
-| **Monitor** | Agent observes outcomes; reverts and logs via memory if results degrade |
+| **Detect** | Subagent encounters a problem or inefficiency during normal work |
+| **Propose** | Subagent drafts a specific change: which file, current content, proposed content, and rationale |
+| **Escalate** | Subagent escalates the proposal to the orchestrator for confirmation (ADR-40) |
+| **Validate** | Orchestrator reviews proposal. Tool guards check authorization and scope (see [[#Governance Validation Layers]]) |
+| **Apply** | Orchestrator applies the approved change via the standard Edit tool with audit logging. Subagents do NOT apply changes directly. |
+| **Monitor** | Subagent observes outcomes; proposes revert via escalation if results degrade |
+
+```mermaid
+sequenceDiagram
+    participant SA as Subagent
+    participant Orch as Orchestrator
+
+    SA->>SA: Detect issue in own skill/subagent/plugin file
+    SA->>SA: Draft proposal (file, current, proposed, rationale)
+    SA->>Orch: escalate(proposal)
+    Note over Orch: Reviews proposal against boundaries + team goals
+    alt Approved
+        Orch->>Orch: Apply change via Edit tool (governance guards still enforce)
+        Orch-->>SA: "Change applied"
+    else Rejected
+        Orch-->>SA: "Change rejected: [reason]"
+    end
+```
+
+Subagents can identify issues in their own `subagent.md`, `skills/*.md`, and `plugins/*.ts` files. They propose changes but escalate to the orchestrator for confirmation before any write. The orchestrator applies the change (governance guards still enforce scope/authorization).
 
 ### Step Details
 
@@ -83,9 +103,9 @@ Self-evolution begins at team creation. When a team is spawned, it runs a bootst
 
 Org-rules changes (which affect descendants) are allowed for the team's own org-rules directory. Changes to other teams' directories are blocked by `assertGovernanceAllowed()`.
 
-**4. Apply.** The agent writes the change using the standard Edit tool. The `withAudit()` wrapper logs the modification.
+**4. Apply.** The orchestrator applies the approved change via the standard Edit tool. The `withAudit()` wrapper logs the modification. Subagents do NOT apply changes directly — they escalate to the orchestrator for confirmation (see [[#Evolution Flow]]).
 
-**5. Monitor.** After applying, the agent observes whether the change improves outcomes. If results degrade, the agent can revert the change and log what went wrong in its memory.
+**5. Monitor.** After applying, the subagent observes whether the change improves outcomes. If results degrade, the subagent can propose a revert via escalation and log what went wrong in its memory.
 
 ### Skill Revisions Follow the Same Flow
 
@@ -116,9 +136,34 @@ This rule documents the tools and features available through the AI SDK — buil
 
 ## Autonomous Learning
 
-Autonomous learning is a scheduled self-improvement mechanism. Where the evolution flow above is reactive (an agent encounters a problem and proposes a fix), autonomous learning is proactive: a team periodically seeks out new knowledge relevant to its domain and integrates validated findings into its skills and rules.
+Autonomous learning is a scheduled self-improvement mechanism. Where the evolution flow above is reactive (a subagent encounters a problem and proposes a fix), autonomous learning is proactive: a subagent periodically seeks out new knowledge relevant to its domain and integrates validated findings into its skills and rules.
 
-Learning runs as a triggered task on the team's schedule. The parent creates and manages the learning trigger — teams cannot create their own learning triggers. See [[Triggers]] for the trigger configuration.
+Learning runs at the subagent level (ADR-40). The parent creates and manages learning triggers per subagent — subagents cannot create their own learning triggers. Each trigger specifies the target subagent explicitly for deterministic routing. See [[Triggers]] for the trigger configuration.
+
+```mermaid
+sequenceDiagram
+    participant TE as Trigger Engine
+    participant TQ as Task Queue
+    participant Orch as Team Orchestrator
+    participant SA as learner subagent
+    participant SK as learning-cycle skill
+
+    Note over TE: 2:00 AM + jitter
+    TE->>TQ: delegateTask("ops-team", task, subagent="learner", skill="learning-cycle")
+    TQ->>Orch: dequeue
+    Orch->>SA: invoke learner (deterministic routing)
+    SA->>SK: 6-phase learning cycle
+    Note over SK: Journal Read → Topic Analysis →<br/>Web Discovery → Validation →<br/>Storage → Journal Update
+    SK-->>SA: cycle complete
+    SA-->>Orch: "Learning complete. 2 findings stored."
+
+    alt Significant finding
+        SA->>Orch: escalate("Critical CVE found in loggly SDK")
+        Orch->>Orch: evaluate significance
+    end
+```
+
+Main agent has NO learning trigger, NO reflection trigger, NO subagents. It only routes.
 
 ### 6-Phase Learning Cycle
 
@@ -128,39 +173,40 @@ Each learning cycle follows a fixed sequence:
 |---|---|
 | **Journal Read** | Load prior learning state from vault to build on previous cycles |
 | **Topic Analysis** | Identify knowledge gaps from recent tasks and current skills |
-| **Web Discovery** | Search external sources scoped to the team's domain |
+| **Web Discovery** | Search external sources scoped to the subagent's domain |
 | **Validation** | Cross-reference findings against multiple independent sources |
 | **Storage** | Persist validated findings as typed memory entries |
 | **Journal Update** | Record topics explored, findings, deprioritized sources, next priorities |
 
 **Duration checkpoints:** Elapsed time is checked before each Phase 2 topic iteration and each Phase 3 URL fetch. If `max_duration_minutes` (default 30) is exceeded, the in-progress operation completes, then the cycle skips to Phase 6 (JOURNAL UPDATE) to persist state and exits gracefully. A session at 29:50 starting a fetch will complete that fetch, write the journal, and then exit — total elapsed time may slightly exceed the budget.
 
-**Journal Read** loads the team's prior learning context so cycles build on each other rather than repeating work. **Topic Analysis** examines recent task history and existing skills to find gaps — what questions came up that the team could not answer confidently? **Web Discovery** searches external sources scoped to the team's domain. **Validation** determines confidence through cross-domain corroboration — findings are cross-referenced against sources from different root domains, with near-duplicate content (mirrors, syndication) counted as a single source. Sources on the deprioritized list are skipped. Confidence maps directly to independent source count: 3+ different root domains → high, 2 → medium, 1 → low. **Storage** persists validated findings as memory entries, with storage type determined by corroboration: 2+ independent root domains qualify a finding as a lesson, while single-source findings are stored as reference only. **Journal Update** records what was explored, what was found, updates the deprioritized sources list if contradictions were found, prunes expired entries, and sets next priorities.
+**Journal Read** loads the subagent's prior learning context so cycles build on each other rather than repeating work. **Topic Analysis** examines recent task history and existing skills to find gaps — what questions came up that the team could not answer confidently? **Web Discovery** searches external sources scoped to the subagent's domain. **Validation** determines confidence through cross-domain corroboration — findings are cross-referenced against sources from different root domains, with near-duplicate content (mirrors, syndication) counted as a single source. Sources on the deprioritized list are skipped. Confidence maps directly to independent source count: 3+ different root domains → high, 2 → medium, 1 → low. **Storage** persists validated findings as memory entries, with storage type determined by corroboration: 2+ independent root domains qualify a finding as a lesson, while single-source findings are stored as reference only. **Journal Update** records what was explored, what was found, updates the deprioritized sources list if contradictions were found, prunes expired entries, and sets next priorities.
 
 ### Vault Journal for Progression
 
-Learning progression is tracked in the team's vault journal, not in memory. The vault journal is operational state — it records what topics have been explored, what findings were made, and what the next priorities are. This separation keeps memory focused on knowledge (facts, lessons, references) while the journal handles the learning process itself.
+Learning progression is tracked in the subagent's vault journal, not in memory. Journal keys are namespaced per team and subagent (e.g., `learning:{team}:{subagent}:journal`) to make keys self-documenting — even though the `team_vault` table already scopes by team, the explicit team prefix ensures keys are unambiguous when inspecting the store directly. The vault journal is operational state — it records what topics have been explored, what findings were made, and what the next priorities are. This separation keeps memory focused on knowledge (facts, lessons, references) while the journal handles the learning process itself.
 
 The journal enables continuity across sessions. When a new learning cycle starts, it reads the journal to understand where the last cycle left off, avoiding redundant exploration and building incrementally on prior work.
 
 ### Parent-Only Trigger Management
 
-Bootstrap creates an **active** `learning-cycle` trigger for every team, with readiness gates checked at runtime (see [[Architecture-Decisions#ADR-35]]). Teams cannot create, enable, disable, or modify their own learning triggers. All trigger management flows through the parent:
+Bootstrap creates **active** `learning-cycle-{subagent}` triggers per subagent, with readiness gates checked at runtime (see [[Architecture-Decisions#ADR-35]]). The per-subagent naming (e.g., `learning-cycle-learner`) avoids collision with the trigger name uniqueness constraint (unique per team). Subagents cannot create, enable, disable, or modify their own learning triggers. All trigger management flows through the parent:
 
-- `enable_trigger(team, "learning-cycle")` — activates the nightly learning cycle
-- `disable_trigger(team, "learning-cycle")` — stops future firings (current session completes)
+- `create_trigger(team, "learning-cycle-learner", ..., subagent="learner", skill="learning-cycle")` — creates a learning trigger targeting a specific subagent
+- `enable_trigger(team, "learning-cycle-learner")` — activates the nightly learning cycle
+- `disable_trigger(team, "learning-cycle-learner")` — stops future firings (current session completes)
 
 This ensures:
 
 - Learning schedules are coordinated across the team hierarchy
-- A team cannot increase its own resource consumption by adjusting its learning frequency
-- Parents maintain oversight of what their children are learning and how often
+- Subagents cannot increase their own resource consumption by adjusting learning frequency
+- Parents maintain oversight of what their subagents are learning and how often
 
-If a team determines that its learning cycle needs adjustment (different schedule, different focus areas), it uses `escalate()` to request the change from its parent. The parent evaluates the request and updates the trigger configuration if appropriate.
+If a subagent determines that its learning cycle needs adjustment (different schedule, different focus areas), it uses `escalate()` to request the change from the orchestrator. The orchestrator evaluates the request and updates the trigger configuration if appropriate.
 
 ### Runtime Tool Bundle Check
 
-When the learning-cycle trigger fires, the skill checks that all 6 tools in the required tool bundle are present in the team's `allowed_tools` before executing:
+When a `learning-cycle-{subagent}` trigger fires, the skill checks that all 6 tools in the required tool bundle are present in the team's `allowed_tools` before executing:
 
 1. `web_fetch`
 2. `vault_set`
@@ -175,7 +221,7 @@ If any tool is missing, the skill logs a warning naming the missing tool(s) and 
 
 ## Self-Reflection
 
-Self-reflection is a scheduled introspective mechanism. Where learning looks outward (external knowledge), reflection looks inward: a team reviews its own task outcomes to identify and fix systematic inefficiencies. See [[Architecture-Decisions#ADR-37]].
+Self-reflection is a scheduled introspective mechanism. Where learning looks outward (external knowledge), reflection looks inward: a subagent reviews its own task outcomes to identify and fix systematic inefficiencies. Reflection runs at the subagent level (ADR-40). See [[Architecture-Decisions#ADR-37]].
 
 ### 6-Phase Reflection Cycle
 
@@ -185,7 +231,7 @@ Self-reflection is a scheduled introspective mechanism. Where learning looks out
 | **Evidence Gather** | Query completed tasks via `list_completed_tasks` for outcome patterns |
 | **Diagnose** | Identify the single highest-impact issue |
 | **Propose** | Draft one skill or rule change (before/after) |
-| **Apply** | Apply via the evolution flow with governance enforcement |
+| **Apply** | Escalate proposal to orchestrator for confirmation, then apply via the evolution flow with governance enforcement |
 | **Journal Update** | Record diagnosis, proposal, outcome, and next focus |
 
 **One change per cycle.** At most one modification per session. Changes target accuracy or efficiency only. Cooldown: after applying a change, no further reflection-originated changes until the next cycle.

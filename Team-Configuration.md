@@ -50,9 +50,8 @@ Provider profiles are centrally managed in `/data/config/providers.yaml`:
 |---|---|
 | `type` | Authentication method: `api` (direct key) or `oauth` (token-based) |
 | `api_url` | Provider API endpoint (for `api` type) |
-| `api_key` | API key (for `api` type). Use a secrets manager or env substitution in production. |
+| `api_key` | API key (for `api` type). |
 | `model` | Model identifier (e.g., `claude-sonnet-4-6-20250514`, `claude-haiku-4-5-20251001`) |
-| `oauth_token_env` | Environment variable name for OAuth token (for `oauth` type) |
 
 Each profile's `provider` field determines which AI SDK provider factory is used. Teams select from these approved profiles — they cannot specify raw API URLs or keys.
 
@@ -75,7 +74,7 @@ Each team has exactly two rule directories:
 
 ## Skills and Subagents
 
-Skills and subagents are stored in separate directories under the team root: `subagents/` for agent identity definitions (WHO does the work) and `skills/` for reusable procedures (HOW to do things). The same skill can be referenced by multiple subagents. The orchestrator can also invoke skills directly. For details, see [[Skills]] and [[Subagents]].
+Skills and subagents are stored in separate directories under the team root: `subagents/` for agent identity definitions (WHO does the work) and `skills/` for reusable procedures (HOW to do things). The same skill can be referenced by multiple subagents. The orchestrator always delegates to subagents — it never invokes skills directly (ADR-40). For details, see [[Skills]] and [[Subagents]].
 
 Subagent definitions are converted into AI SDK `tool()` definitions by `subagent-factory.ts`. Each invocation runs a `generateText()` call with isolated context — the parent sees only the final result.
 
@@ -166,13 +165,7 @@ Teams have three durable stores: **vault**, **memory**, and **files**. Use the f
 
 ## Autonomous Learning
 
-Learning is controlled entirely through triggers — there is no `autonomous_learning` config section in config.yaml.
-
-**Bootstrap creates an active learning trigger for every team** (readiness gates per [[Architecture-Decisions#ADR-35]]), including the main team. The trigger is a schedule trigger named `learning-cycle` with a nightly cron (`0 2 * * *`) and per-team jitter (0–30 minute offset, deterministic from a hash of the team name, preventing burst when many teams exist). Re-bootstrap does not duplicate the trigger if it already exists.
-
-**Parents enable or disable learning** by calling `enable_trigger(team, "learning-cycle")` or `disable_trigger(team, "learning-cycle")`. There is no `learning_enabled` column on the org tree — the trigger's active/disabled state is the single source of truth. Disabling while a learning session is in progress allows the current session to complete; the next scheduled firing does not occur.
-
-**No per-team config fields are needed.** System defaults apply to all teams:
+Learning is controlled entirely through triggers — there is no `autonomous_learning` config section in config.yaml. The trigger's active/disabled state is the single source of truth. No per-team config fields are needed. System defaults:
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
@@ -182,6 +175,4 @@ Learning is controlled entirely through triggers — there is no `autonomous_lea
 
 Learning topics are derived from the team's `scope_keywords` — changes to scope keywords automatically affect the next learning cycle without any config update.
 
-**Readiness gates** ensure triggers only execute when the team is fully provisioned (`bootstrapped=1`, scope keywords present, required tools in `allowed_tools`). See [[Architecture-Decisions#ADR-35]].
-
-For the learning cycle phases, see [[Self-Evolution#Autonomous Learning]]. For trigger engine internals, see [[Triggers#Learning Trigger]].
+For learning cycle phases, see [[Self-Evolution#Autonomous Learning]]. For trigger configuration, readiness gates, and management, see [[Triggers#Learning Trigger]].

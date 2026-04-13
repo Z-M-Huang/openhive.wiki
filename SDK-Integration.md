@@ -86,7 +86,7 @@ All team working directories are rooted under `{runDir}/teams/{teamName}/`.
 | `resolveProvider(profileName, providers)` | Reads provider profile from `providers.yaml`, returns provider name (for registry lookup), model ID, and secret values for credential scrubbing |
 | `assembleTools(teamConfig, teamName, deps, ...)` | Builds the complete tool set: built-in tools with guards, org tools, trigger tools, browser tools, web-fetch, vault, subagent, external MCP, and plugin tools |
 
-Session configuration is assembled directly within `message-handler.ts` — there is no separate config builder. The prompt is assembled by `prompt-builder.ts` from core instructions (including workspace path), tool availability, vault secrets, HTTP rules, rule cascade, skills, memory, and recent conversation history.
+Session configuration is assembled directly within `message-handler.ts` — there is no separate config builder. The prompt is assembled by `prompt-builder.ts` from core instructions (including workspace path), tool availability, HTTP rules, rule cascade, skills, memory, and recent conversation history. Vault secrets are never part of prompt assembly — they are accessed at runtime via `vault_get` only.
 
 ## Built-in Tools
 
@@ -137,10 +137,10 @@ The system prompt is split into a **static prefix** and a **dynamic suffix** to 
 
 | Segment | Contents | Cache behavior |
 |---|---|---|
-| Static prefix | System rules + admin org-rules + ancestor org-rules + team org-rules + team-only rules + activated skill content | Identical across requests for the same team and active skill. Marked with a cache-control breakpoint so the provider can cache this prefix. |
-| Dynamic suffix | Memory (from SQLite `memories` table) + conversation history + per-request context | Changes every request. Appended after the cache boundary. |
+| Static prefix | System rules + admin org-rules (/data/rules/*.md) + tool usage guide + HTTP rules | Identical across all teams and sessions. Cached once, reused globally. |
+| Dynamic suffix | Core instructions (cwd) + tool availability + ancestor org-rules + team org-rules + team-rules + skills + memory + conversation history | Varies per team and per message. Not cached. |
 
-The rule cascade, activated skill content, and tool definitions are deterministic for a given team configuration and skill selection — they only change when files on disk or plugin metadata change. By placing them in the static prefix, subsequent requests reuse cached KV computations for the entire rules + tools block.
+The rule cascade (system rules through org-rules) and tool usage guide are deterministic for a given team — they only change when rule files on disk change. By placing them in the static prefix, subsequent requests reuse cached KV computations for the rules block. Skills, tool definitions, and memory are in the dynamic suffix because they change with skill activation and session state. Vault secrets are never part of prompt assembly — they are accessed at runtime via `vault_get` only.
 
 Tool definitions are sorted alphabetically by key within each partition (org, trigger, browser) to ensure the serialized tool block is identical across sessions, further improving cache stability.
 

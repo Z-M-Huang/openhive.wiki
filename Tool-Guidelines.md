@@ -12,13 +12,14 @@ When you receive a task, work through these steps in priority order. Stop at the
 
 | Priority | Condition | Action |
 |----------|-----------|--------|
-| 1 | You can handle it directly (simple question, status check, clarification, or within your skills) | Do it yourself. No delegation needed. |
+| 1 | **Main agent:** Status check, clarification, or quick lookup | Use org tools (`list_teams`, `get_status`, `query_team`) directly. The main agent has no subagents and no skills — it routes and delegates only. |
+| 1 | **Team orchestrator:** The task matches one of your subagents | Delegate to the appropriate subagent. Orchestrators always delegate to subagents — never invoke skills directly (ADR-40). |
 | 2 | The task matches a child team's scope | Call `list_teams()` to confirm available children, then `delegate_task()` to the best match. |
 | 3 | No existing child team matches, but a new team would be appropriate | Consider `spawn_team()` with appropriate config. See [Structural Change Guidance](#structural-change-guidance) first. |
 | 4 | The task is outside your scope entirely | Call `escalate()` to your parent with a clear explanation of why you cannot handle it. |
 | 5 | You need a quick, synchronous answer from a child | Call `query_team()` for an immediate response (no task queue, no notification). |
 
-Do not skip steps. If you can handle the task yourself (Priority 1), do not delegate it. If a child team exists for the work (Priority 2), do not spawn a duplicate.
+Do not skip steps. If you are an orchestrator and a subagent fits (Priority 1), delegate to it. If a child team exists for the work (Priority 2), do not spawn a duplicate.
 
 ---
 

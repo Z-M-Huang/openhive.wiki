@@ -33,7 +33,7 @@ sequenceDiagram
     participant Client
     participant Server
 
-    Client->>Server: JSON {message: "..."}
+    Client->>Server: JSON {content: "..."}
     Server->>Server: Spawn AI session
     Server-->>Client: {type: "ack", ...}
     Server-->>Client: {type: "progress", ...} (optional)
@@ -86,7 +86,7 @@ Task completion notifications are routed to the originating channel:
 
 - **With `sourceChannelId` + `topicId`**: notification routed to the originating channel and topic. The `topicId` allows the client to associate the notification with the correct conversation thread.
 - **With `sourceChannelId` only** (no `topicId`): notification sent to the channel without topic context (legacy behavior, triggers without conversational context).
-- **Without `sourceChannelId`** (null): **error** — logged as a bug. Every task must have a `sourceChannelId`. There is no broadcast fallback.
+- **Without `sourceChannelId`** (null): expected for schedule triggers (non-notifying by default — see [[Triggers#Notification Routing & Policy]]). For keyword or message triggers, null `sourceChannelId` is logged as an error — these trigger types should always have an originating channel.
 
 The `sourceChannelId` is threaded through the entire request chain: WS header `X-Source-Channel` → MCP handler → `scopeQueue()` → task DB `options` JSON → task-consumer → child session. For `query_team` (synchronous), the `sourceChannelId` is forwarded through the `TeamQueryRunner` to the child session.
 

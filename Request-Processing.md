@@ -49,12 +49,13 @@ For channel adapter details, see [[Channel-Adapters]]. For `sourceChannelId` thr
 
 ## Single-Turn Processing
 
-Not every request needs multi-session orchestration. The main agent handles simple requests directly:
+Not every request needs multi-session orchestration. The main agent can answer some requests using its own organization tools without delegating:
 
 - Status questions ("What teams are running?") — `list_teams`, `get_status`
 - Quick lookups — `query_team` to a child for a synchronous answer
 - Clarification — ask the user for more detail before doing anything
-- Simple actions within the main agent's own skills
+
+The main agent has no subagents, no skills, and no direct task execution capability. It routes and delegates. For anything beyond status checks and quick lookups, it decomposes the request and delegates to child teams (see below).
 
 ```mermaid
 sequenceDiagram
@@ -197,7 +198,7 @@ For non-trivial work, the main agent presents the plan and waits for user confir
 
 **User notification:** The plan itself IS the notification. The main agent does not proceed until the user responds.
 
-**Delegated context:** If the main agent is itself processing a delegated task (not directly from a user), it sends the plan to its parent via `send_message` instead.
+**Delegated context:** Non-root orchestrators (child team orchestrators processing a delegated task) send the plan to their parent via `send_message` instead of presenting it to the user. The main agent has no parent — it always presents plans directly to the user.
 
 ### Phase 6: Execute
 
@@ -291,9 +292,9 @@ Different sessions in the orchestration have different system prompts, not becau
 
 | Session | System Prompt Contains | Why |
 |---------|----------------------|-----|
-| Main agent | Full rule cascade + channel conversation history + org-wide context | Orchestrator sees the big picture |
-| Research session (query_team) | Child team's rule cascade + team memory | Domain expert answers a focused question |
-| Execution session (delegate_task) | Child team's rule cascade + team skills + team memory | Domain expert executes within its specialty |
+| Main agent | Full rule cascade + channel conversation history + org-wide context | Router sees the big picture, decomposes and delegates |
+| Research session (query_team) | Child team's rule cascade + team memory | Domain expert answers a focused question via subagents |
+| Execution session (delegate_task) | Child team's rule cascade + team skills + team memory | Domain expert executes within its specialty via subagents |
 
 The **task description** (not the system prompt) carries the per-request context:
 - Research sessions receive a focused question

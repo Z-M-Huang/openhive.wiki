@@ -23,9 +23,11 @@ channel I/O, invariant enforcement, session lifecycle, and hook execution.
 
 ## Uniform Recursive Design
 
-Every team node -- from the main assistant to a temporary project team -- has the identical structure:
-config.yaml, skills/, subagents/, org-rules/, team-rules/. Memory is stored in SQLite. A team can spawn children
-that are structurally identical to itself.
+Every child team node has the same structural skeleton: config.yaml, skills/, subagents/, org-rules/, team-rules/. Memory is stored in SQLite. A team can spawn children that are structurally identical to itself.
+
+Within each team, the orchestrator delegates all tasks to subagents (ADR-40). Subagents follow skills, which orchestrate plugin tools. This hierarchy — orchestrator → subagents → skills → plugins — repeats at every level.
+
+**Main agent exception:** The main agent is structurally a team node but functionally a router. It has no subagents, no skills, no learning or reflection triggers. It routes user requests to child teams and delegates. See [[Subagents#Main Agent Exception]].
 
 ## Cooperative Isolation
 

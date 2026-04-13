@@ -2,16 +2,16 @@
 
 Organization tools are inline AI SDK `tool()` definitions that execute in-process alongside the agent session. They are the control plane for team orchestration -- managing the org tree, task routing, escalation, and team lifecycle.
 
-In v4, these tools replace the v3 handlers HTTP server. There is no serialization, no HTTP transport, no separate process. Each tool's `execute()` function runs directly in the session's Node.js process with full access to shared stores via closure.
+These tools are inline — no serialization, no HTTP transport, no separate process. Each tool's `execute()` function runs directly in the session's Node.js process with full access to shared stores via closure.
 
 ## OrgToolContext
 
-Every organization, trigger, browser, and vault tool receives an `OrgToolContext` object via closure. This replaces the v3 HTTP server dependencies.
+Every organization, trigger, browser, and vault tool receives an `OrgToolContext` object via closure. This is injected via closure at session creation.
 
 | Field | Type | Purpose |
 |---|---|---|
 | `teamName` | string | Identity of the calling team |
-| `sourceChannelId` | string | Originating channel for notification routing |
+| `sourceChannelId` | string \| null | Originating channel for notification routing. Null for schedule-triggered tasks (non-notifying by default). |
 | `orgStore` | OrgStore | Org tree, scope keywords (SQLite) |
 | `taskQueueStore` | TaskQueueStore | Priority task queue (SQLite) |
 | `triggerConfigStore` | TriggerConfigStore | Trigger definitions (SQLite) |
@@ -25,13 +25,9 @@ The closure pattern: `buildOrgTools(ctx: OrgToolContext)` returns a record of `t
 
 ## Inline Tool Pattern
 
-### v3 call path (removed)
+### Inline Call Path
 
-In v3, every tool call traversed a full HTTP roundtrip: session → MCP HTTP client → HTTP/JSON-RPC → handlers server → handler → stores. This required ~597 lines of transport infrastructure.
-
-### v4 call path
-
-In v4, the AI SDK calls `execute()` directly on the tool object, which runs the same business logic inline. No serialization, no HTTP roundtrip — a single stack trace from session through tool to store.
+The AI SDK calls `execute()` directly on the tool object, which runs the business logic inline. No serialization, no HTTP roundtrip — a single stack trace from session through tool to store.
 
 **Benefits:**
 - **Latency:** eliminates HTTP roundtrip for every tool call
@@ -45,7 +41,7 @@ In v4, the AI SDK calls `execute()` directly on the tool object, which runs the 
 
 | Tool | Purpose | Enforcement |
 |------|---------|-------------|
-| `spawn_team(name, config_path?, description?, scope_accepts?, init_context?, credentials?)` | Create a new team session from config. Optionally passes user context. Credentials are written to `team_vault` via `vault_set` with `is_secret=1`. Child retrieves them with `vault_get`. Auto-queues bootstrap task. Bootstrap also creates an active `learning-cycle` trigger for the team (readiness gates per [[Architecture-Decisions#ADR-35]]) (nightly cron with per-team jitter). | Records parent-child in org tree. Validates config. Bootstrap task inherits originating channel. |
+| `spawn_team(name, config_path?, description?, scope_accepts?, init_context?, credentials?)` | Create a new team session from config. Optionally passes user context. Credentials are written directly to `team_vault` with `is_secret=1` (system-managed — not through the agent-facing `vault_set` tool). Child retrieves them with `vault_get`. Auto-queues bootstrap task. Bootstrap creates subagent definitions, skills, plugins, and active learning and reflection triggers per subagent (readiness gates per [[Architecture-Decisions#ADR-35]], deterministic routing per ADR-40). | Records parent-child in org tree. Validates config. Bootstrap task inherits originating channel. |
 | `delegate_task(team, task, priority?)` | Send a task to a child team | Validates caller is parent. Enqueues in priority queue. Threads originating channel for notification routing. |
 | `query_team(team, query)` | Synchronously query a child team and return its response | Validates caller is parent. |
 | `escalate(message, reason?)` | Send an issue to the caller's parent. Escalation chain: child -> parent -> main -> user (each level calls `escalate` to bubble up). | Delivers to immediate parent only. Logged with correlation ID. |
@@ -68,7 +64,7 @@ In v4, the AI SDK calls `execute()` directly on the tool object, which runs the 
 
 | Tool | Purpose | Enforcement |
 |------|---------|-------------|
-| `vault_set(key, value, is_secret?)` | Store a key-value pair in the team vault | Rejects if key has `is_secret=1` and caller is not the owning team. Scoped to caller's team. |
+| `vault_set(key, value)` | Store a key-value pair in the team vault. Only handles team state — secret rows (`is_secret=1`) are system-managed (spawn_team, migration, admin API). | Scoped to caller's team. |
 | `vault_get(key)` | Retrieve a value from the team vault | Secret values scrubbed from audit logs. Returns raw value to caller. |
 | `vault_list(prefix?)` | List keys in the team vault | Values omitted for `is_secret=1` entries. Returns keys and metadata only for secrets. |
 | `vault_delete(key)` | Remove a key from the team vault | Rejects if key has `is_secret=1`. Scoped to caller's team. |
@@ -86,12 +82,12 @@ In v4, the AI SDK calls `execute()` directly on the tool object, which runs the 
 
 | Tool | Purpose | Enforcement |
 |------|---------|-------------|
-| `create_trigger(team, name, type, config, task, skill?, max_turns?, failure_threshold?, overlap_policy?)` | Create a new trigger in `pending` state | Validates caller is parent. Stores in SQLite `trigger_configs` table. |
+| `create_trigger(team, name, type, config, task, subagent?, skill?, max_turns?, failure_threshold?, overlap_policy?)` | Create a new trigger in `pending` state. `subagent` is optional — if set, orchestrator routes directly; if null, orchestrator decides. `skill` requires `subagent` to be set (prevents direct skill addressing per ADR-40). | Validates caller is parent. Stores in SQLite `trigger_configs` table. |
 | `enable_trigger(team, trigger_name)` | Activate a pending or disabled trigger | Validates caller is parent. Sets state to `active`, registers handler. Resets `overlap_count` to 0. |
 | `disable_trigger(team, trigger_name)` | Deactivate a trigger | Validates caller is parent. Sets state to `disabled`, unregisters handler. Resets `overlap_count` to 0. |
 | `list_triggers(team)` | List all triggers and their states | Returns trigger name, type, state, failure count, overlap policy, overlap count, active task ID. |
 | `test_trigger(team, trigger_name, max_turns?)` | Fire a trigger once for testing | Enqueues task without changing trigger state. Does not set `active_task_id` (not subject to overlap tracking). Returns `taskId`. |
-| `update_trigger(team, trigger_name, config?, task?, max_turns?, failure_threshold?, overlap_policy?)` | Update an existing trigger's config, task, or settings | Validates caller is parent. If trigger is active, handlers are re-registered automatically. |
+| `update_trigger(team, trigger_name, config?, task?, subagent?, skill?, max_turns?, failure_threshold?, overlap_policy?)` | Update an existing trigger's config, task, targeting, or settings. `subagent` and `skill` follow the same constraint as `create_trigger`. | Validates caller is parent. If trigger is active, handlers are re-registered automatically. |
 
 For trigger engine internals (circuit breaker, overlap policy, failure handling), see [[Triggers]].
 
@@ -185,17 +181,22 @@ Every plugin tool invocation logs:
 sequenceDiagram
     participant User
     participant Main as Main Agent
-    participant Eng as Engineering
-    participant FE as Frontend
+    participant Eng as Engineering Orchestrator
+    participant SA as react-dev Subagent
+    participant SK as Skill
+    participant PL as Plugin
 
     User->>Main: "Build a login page"
-    Main->>Main: Decide: delegate to Engineering
+    Note over Main: Routes only. Identifies engineering team.
     Main->>Eng: delegate_task("engineering", "Build login page")
-    Note over Eng: Matches keywords: "development"
-    Eng->>Eng: Decide: delegate UI work to Frontend
-    Eng->>FE: delegate_task("frontend", "Build login page UI")
-    FE->>FE: Execute task with react-dev subagent
-    FE-->>Eng: Result: "Login page UI complete"
+    Note over Eng: Reads subagent defs → picks react-dev
+    Eng->>SA: invoke react-dev subagent
+    Note over SA: Context: react-dev.md + skills + task
+    SA->>SK: follow build-ui skill steps
+    SK->>PL: scaffold_component.ts → generate component
+    PL-->>SK: component created
+    SK-->>SA: build complete
+    SA-->>Eng: "Login page UI complete"
     Eng-->>Main: Result: "Login page complete"
     Main-->>User: "Login page is ready"
 ```

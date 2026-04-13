@@ -65,7 +65,7 @@ The workflow applies in all contexts, but how you gather information differs.
 | **Delegated** (task from parent) | Read the task description, check status, read files | Call `query_team` on parent or `escalate` if blocked | Result returned via task queue notification to parent |
 | **Triggered** (cron/webhook/event) | Use the trigger's task template as starting context | No interactive clarification available -- use best judgment or escalate | Result logged; notification routed per task type defaults |
 
-**Main team task consumption.** The main team processes tasks from its own queue like any other team. This includes escalations from child teams, governance triggers (reflection cycles), and user-initiated tasks. Governance tasks arrive via schedule triggers and follow the same task lifecycle. Stall detection runs as engine-level infrastructure, not through the task pipeline (see [[Architecture-Decisions#ADR-38]]). See [[Conversation-Threading]].
+**Main team task consumption.** The main team processes tasks from its own queue like any other team. This includes escalations from child teams and user-initiated tasks. The main agent has no learning or reflection triggers — those run at subagent level within child teams (ADR-40). Stall detection runs as engine-level infrastructure, not through the task pipeline (see [[Architecture-Decisions#ADR-38]]). See [[Conversation-Threading]].
 
 ---
 
