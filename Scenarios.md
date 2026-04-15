@@ -8,19 +8,27 @@ End-to-end operational walkthroughs. Each scenario shows the complete flow from 
 
 ## 1. User Creates a Team (spawn_team)
 
-### Happy Path
+`spawn_team` is a **two-step async flow**. The handler returns immediately with a `queued` status; the bootstrap session runs in the background and the originating channel is notified when it completes.
+
+### Step A — Immediate return (synchronous)
 
 1. User messages: "Create a QA team"
-2. Main agent decides to spawn a child team -- calls `spawn_team(name: "qa", description: "...", scope_accepts: ["testing and QA automation", "end-to-end test strategy"], init_context: "...")`
+2. Main agent calls `spawn_team(name: "qa", description: "...", scope_accepts: ["testing and QA automation", "end-to-end test strategy"], init_context: "...")`
 3. `spawn_team` handler (see [[Organization-Tools#org-tools.ts]]):
-   - a. Validates: name not already in org tree (spawn-team.ts:92 -- duplicate check **before** scaffolding)
+   - a. Validates: name not already in org tree (duplicate check **before** scaffolding)
    - b. Scaffolds directory: `.run/teams/qa/` with `config.yaml`, `org-rules/`, `team-rules/` (including `team-context.md`), `skills/`, `subagents/`
    - c. Registers in org tree (SQLite `org_tree` table)
    - d. Stores scope keywords (SQLite `scope_keywords` table)
-   - e. Auto-queues bootstrap task (type: `bootstrap`, priority: critical)
-4. TaskConsumer picks up bootstrap task -- fresh `handleMessage()` call processes `init_context`
-5. Bootstrap completes -- summary notification: `[qa] Team bootstrapped and ready`
-6. Parent sees via `get_status`: `(initializing)` while bootstrap runs, then active after
+   - e. Enqueues bootstrap task (type: `bootstrap`, priority: critical)
+   - f. Returns `{ status: 'queued', bootstrap_task_id: "task_abc123", message_for_user: "QA team is being set up — I'll let you know when it's ready." }` immediately
+4. Main agent echoes `message_for_user` to the user — **the caller MUST relay this message** so the user understands the team is initialising asynchronously.
+
+### Step B — Background bootstrap (asynchronous)
+
+5. TaskConsumer dequeues the bootstrap task and calls `handleMessage(init_context)` in a fresh session for the QA team.
+6. Bootstrap session creates subagent definitions, skills, plugins, and learning/reflection triggers.
+7. On completion, TaskConsumer posts `"[qa] Team bootstrapped and ready."` to the originating channel.
+8. Parent sees via `get_status`: `(initializing)` while bootstrap runs, then `active` after.
 
 ### Failure: Duplicate Team Name
 
@@ -36,7 +44,7 @@ Step 3a passes, 3b fails mid-way
 
 ### Failure: Bootstrap Task Fails
 
-Steps 3a-3e succeed, but bootstrap session hits `max_turns` or errors in step 4
+Steps 3a-3f succeed, but bootstrap session hits `max_turns` or errors in step 5
 - --> Task marked `failed`; parent sees "Bootstrap failed" via `get_status`
 - --> Team exists in org tree but may need manual intervention or `shutdown_team`
 
@@ -62,12 +70,15 @@ sequenceDiagram
         DB-->>Handler: not found
         Handler->>FS: Scaffold .run/teams/qa/
         Handler->>DB: Insert org_tree + scope_keywords
-        Handler->>DB: Enqueue bootstrap task (critical)
-        Handler-->>Main: Success: team created
+        Handler->>DB: Enqueue bootstrap task (critical, bootstrap_task_id)
+        Handler-->>Main: { status: 'queued', bootstrap_task_id, message_for_user }
+        Main-->>User: "QA team is being set up — I'll let you know when it's ready."
+        Note over TC,QA: Step B runs asynchronously
         TC->>DB: Dequeue bootstrap task
         TC->>QA: handleMessage(init_context)
         QA-->>TC: Bootstrap complete
-        TC->>Main: Notification: "[qa] bootstrapped"
+        TC->>Main: "[qa] Team bootstrapped and ready."
+        Main-->>User: "[qa] Team bootstrapped and ready."
     end
 ```
 
