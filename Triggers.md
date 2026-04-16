@@ -9,6 +9,7 @@ The Trigger Engine manages automated task dispatch via schedules, keyword detect
 | `schedule` | Cron expression matches | `"0 9 * * *"` (daily at 9am) |
 | `message` | Message matches regex pattern in a channel | Regex on incoming Discord messages |
 | `keyword` | Specific keyword detected | `"deploy"`, `"incident"` |
+| `window` | Inside a cron-defined window, fires on `tick_interval_ms` cadence | `watch_window: "30 9-16 * * 1-5"`, `tick_interval_ms: 30000` (market hours ticks) |
 
 ## Trigger Management Tools
 
@@ -57,7 +58,7 @@ Triggers are persisted in the SQLite `trigger_configs` table:
 | `id` | INTEGER PK | Auto-increment row ID |
 | `team` | TEXT | Owning team name |
 | `name` | TEXT | Trigger name (unique per team) |
-| `type` | TEXT | `schedule`, `keyword`, or `message` |
+| `type` | TEXT | `schedule`, `keyword`, `message`, or `window` |
 | `config` | TEXT (JSON) | Type-specific config (e.g., `{"cron": "0 9 * * *"}`) |
 | `task` | TEXT | Task to enqueue when trigger fires |
 | `subagent` | TEXT | Optional target subagent name. If set, orchestrator routes directly (deterministic). If null, orchestrator decides via LLM. `skill` requires `subagent` to be set. |
@@ -280,6 +281,65 @@ This creates a nightly trigger (every day at 2am base time) with per-team jitter
 **Non-notifying by default.** Schedule triggers have no `sourceChannelId`, so learning cycle results are not pushed to any channel. Results are stored in the task queue and the vault journal. This prevents routine learning activity from generating noise in communication channels.
 
 **Escalation for significant findings.** When the learning cycle discovers something that warrants attention (a critical update to a dependency, a security advisory, a significant change in the team's domain), the agent calls `escalate()` to notify its parent. The parent then decides whether to propagate the finding further or take action. Routine findings are stored silently — only significant discoveries trigger escalation.
+
+### `window` Trigger Type
+
+The `window` trigger (ADR-42) delivers **continuous-watch** semantics — the user-facing experience of "this team is on duty" during a specific window (e.g., market hours). Each window occurrence opens on a cron expression, fires ticks at `tick_interval_ms` cadence while open, and closes on the exit cron.
+
+**Why not one long-lived session?** Vercel AI SDK's `streamText` has no pause/resume primitive, and Anthropic times out idle streams at ~10 minutes — a literal long-lived session is architecturally impossible on our stack. The `window` trigger instead delivers *functional* continuity via periodic ticks + memory cursors + no-op returns + window boundaries. See [[Tool-Guidelines#Why window ticks feel long-running]] for the full explainer.
+
+#### Canonical State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> WindowClosed
+    WindowClosed --> WindowOpen : watch_window cron enters
+    WindowOpen --> TickPending : tick_interval_ms elapsed
+    TickPending --> SkipTick : prior tick still running<br/>(overlap_policy applies)
+    SkipTick --> WindowOpen
+    TickPending --> DispatchTick : spawn fresh session<br/>(disposable per ADR-10)
+    DispatchTick --> WindowOpen
+    WindowOpen --> WindowClosed : watch_window cron exits
+    WindowClosed --> [*]
+```
+
+#### Config Fields
+
+Stored in `trigger_configs.config` (JSON):
+
+| Field | Purpose |
+|-------|---------|
+| `watch_window` | cron expression defining when polling is active |
+| `tick_interval_ms` | cadence within the window (default 30000) |
+| `max_tokens_per_window` | hard cap on total token consumption per window occurrence |
+| `max_ticks_per_window` | hard cap on number of ticks per window occurrence |
+| `overlap_policy` | reuses the existing trigger overlap policy — applies when a prior tick is still running when the next tick fires |
+
+#### Correctness Model
+
+Each tick spawns a fresh disposable session per [[Architecture-Decisions#ADR-10]]. Tick idempotency is the team's responsibility — subagents persist progress keys in memory (e.g., `last_scan_cursor`, `last_event_id`) so repeat ticks do not duplicate work. The trigger engine does **not** inject cursor state; it is a subagent-prompt responsibility (see [[Subagents#Window-Trigger Subagents]]).
+
+#### Window Boundaries
+
+- A tick in flight when the window closes **completes** — the engine does not start new ticks past the close.
+- DST transitions and holiday calendars are plugin concerns; `watch_window` expressions are evaluated in the server's timezone (see [[#Timezone Handling]]).
+- `max_ticks_per_window` and `max_tokens_per_window` are hard kill switches enforced by the engine.
+
+#### No-op Tick Contract
+
+A window-tick subagent MUST return a structured no-op marker — canonical shape `{ action: "noop", reason: string }` — when its scan finds nothing actionable. The engine treats a no-op return as success with empty output: no downstream notification, no parent-queue insertion, no memory mutation beyond the cursor update. See [[Tool-Guidelines#No-op Tick Contract]].
+
+#### Overlap Semantics
+
+`window` triggers reuse the existing `overlap_policy` (skip / replace / allow). Because ticks are intended to be short and idempotent, `always-skip` is the recommended default — the next tick re-reads the cursor and catches up. Teams that need single-flight-per-tick semantics can use `skip-then-replace` as documented in [[#Instance Overlap Policy]].
+
+#### Work Handoff During a Tick
+
+If the tick detects an event warranting the parent's attention, it uses `enqueue_parent_task` (ADR-43) — **not** `escalate`. See [[Organization-Tools#enqueue_parent_task]].
+
+#### Not a New Scheduler
+
+Scheduling remains unified under the Trigger Engine (ADR-7). The `window` type is an additional handler inside the engine, not a parallel scheduler.
 
 ### Reflection Trigger
 

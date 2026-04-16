@@ -135,9 +135,11 @@ User request: "Add two-factor authentication to the login flow"
 The main agent dispatches research queries to child teams. Each research session gets a **focused context** — not the full user request, but a specific question scoped to that team's domain.
 
 **What happens:**
-- Use `query_team` for quick, synchronous lookups (child can answer from existing knowledge)
-- Use `delegate_task` for deeper investigation that requires tool use (file reads, code analysis)
-- Research sessions run with their own system prompts (team rules, skills, memory) — they only see the research question, not the full user conversation
+- Use `query_teams` (plural) for quick, synchronous lookups against **two or more peers with independent inputs** — a single call fans out in parallel and returns `{team, ok, result_or_error}[]`. Wall-clock is `max(child_duration)` rather than the sum. See [[Organization-Tools#query_teams — Parallel Fan-out]] and [[Tool-Guidelines#Per-Tool-Category Guidance]].
+- Use `query_team` (singular) only when exactly one peer is needed.
+- Use `delegate_task` for deeper investigation that requires tool use (file reads, code analysis).
+- Research sessions run with their own system prompts (team rules, skills, memory) — they only see the research question, not the full user conversation.
+- Queries are **daily-ops** under [[Architecture-Decisions#ADR-41]], so peer sessions share the SQLite WAL concurrently.
 
 **Key principle:** Research sessions produce **findings**, not actions. They report what they discovered — they do not make changes.
 
@@ -149,17 +151,23 @@ sequenceDiagram
     participant FE as Frontend
 
     Main-->>User: progress: "Researching current auth and frontend..."
-    par Research in parallel
-        Main->>Eng: query_team("What auth library? Where is login handler?")
-        Eng-->>Main: "Using passport.js, handler at src/auth/login.ts..."
+    Main->>Main: query_teams([engineering, frontend], default_timeout_ms=150000)
+    par daily-ops parallel
+        Main->>Eng: "What auth library? Where is login handler?"
+        Eng-->>Main: {ok:true, result_or_error:"Using passport.js, handler at src/auth/login.ts..."}
     and
-        Main->>FE: query_team("Current login form component and submission flow?")
-        FE-->>Main: "LoginForm.tsx at src/components/Login, submits to /api/auth..."
+        Main->>FE: "Current login form component and submission flow?"
+        FE-->>Main: {ok:true, result_or_error:"LoginForm.tsx at src/components/Login, submits to /api/auth..."}
     end
+    Note over Main: Wall-clock = max(child durations), not sum
     Main->>Eng: delegate_task("Research TOTP vs WebAuthn for our stack")
     Note over Eng: Deeper research — reads files, analyzes dependencies
     Eng-->>Main: "TOTP recommended: simpler, passport-totp available..."
 ```
+
+**Partial failure.** If one child returns `{ok:false}`, the main agent decides per [[Tool-Guidelines#query_teams Partial Failure]] — proceed with partial results when non-critical, retry the failed subset when every child is needed, or abort and escalate.
+
+**Anti-pattern.** Do not describe a multi-peer fan-out as numbered sequential steps in a prompt — the LLM will execute it serially. Use `query_teams` whenever the peer set is ≥ 2 with independent inputs.
 
 **System prompt variation:** Each child team session uses its own rule cascade (team-rules, skills, memory). The research question is injected as the task content, not as a system prompt modification. The child's existing system prompt provides domain context.
 

@@ -416,7 +416,7 @@ Memory is isolated per-team. Each team can only access its own memory entries th
 ## Edge Cases
 
 - **Budget overflow**: Entries beyond the ~50 cap are not injected but remain their original type and are searchable. The system never auto-changes types.
-- **Concurrent writes**: SQLite WAL mode handles concurrent readers. Writes are serialized — last-write-wins for the same key. The partial unique index prevents two active entries with the same key.
+- **Concurrent writes**: SQLite WAL mode handles concurrent readers. Under ADR-41, writes to `memories` are **class 3** (per-key lock): concurrent writes to different `subject_key` values proceed in parallel, while writes to the same `subject_key` are serialised by a per-key advisory lock so the append-then-supersede sequence is atomic. The partial unique index on `(team_name, subject_key, is_active=1)` enforces the invariant of at most one active entry per key. `memory_chunks` + `memory_chunks_fts` are **class 4** — they follow the parent `memories` row's lock, so FTS re-indexing cannot race the supersede. See [[Architecture-Decisions#ADR-41]].
 - **Team deletion**: All memory rows (`memories`, `memory_chunks`) for the team are deleted with `shutdown_team`. This is irreversible.
 - **Empty memory**: A newly spawned team starts with no memory entries. Memories accumulate during operation as the agent learns.
 - **Supersede chains**: Frequently superseded keys create chains visible via `idx_memory_history`. Active queries remain O(1) via the partial index. History queries are opt-in.

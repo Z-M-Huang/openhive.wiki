@@ -965,169 +965,62 @@ sequenceDiagram
 
 ## 16. Autonomous Learning Cycle
 
-Bootstrap creates **active** `learning-cycle-{subagent}` triggers per subagent with readiness gates checked at runtime (see [[Architecture-Decisions#ADR-35]], ADR-40). Each trigger targets a specific subagent for deterministic routing — the orchestrator routes directly without LLM reasoning. Main agent has no learning triggers (it has no subagents). The trigger fires nightly; if readiness gates fail, the skill exits with a warning and retries on the next firing.
+Bootstrap creates **active** `learning-cycle-{subagent}` triggers per subagent with readiness gates checked at runtime (ADR-35, ADR-40). Each trigger targets a specific subagent for deterministic routing. Main agent has no learning triggers (no subagents). For the full 6-phase cycle, vault journal structure, and configuration defaults, see [[Self-Evolution#Autonomous Learning]].
 
-### Happy Path (3-Session Progression)
+### Happy Path
 
-**Session 1 -- Initial Discovery via Scope Keywords**
-
-1. Schedule trigger `learning-cycle-learner` fires the `learning-cycle` skill for the `learner` subagent in the operations team (see [[Triggers#Execution Flow]]). Orchestrator routes directly to the subagent (deterministic, no LLM cost).
-2. **READINESS GATES:** Skill checks `bootstrapped=1`, `scope_keywords` present, and required tool bundle. All gates pass -- proceed
-3. **TOOL CHECK:** Skill verifies the 6-tool bundle is available (`web_fetch`, `vault_set`, `vault_get`, `memory_save`, `memory_search`, `memory_list`). All present -- proceed
-4. **JOURNAL READ:** `vault_get("learning:ops-team:learner:journal")` returns empty (first run) -- initialize empty journal
-5. **SCOPE-DERIVED TOPICS:** Read `scope_keywords` from SQLite (`scope_keywords` table via `list_teams` internal query). Team scope includes `["monitoring", "loggly", "incident-response"]`. Derive search topics from scope keywords: "Loggly monitoring best practices", "incident response automation patterns"
-6. **BASELINE CHECK:** `memory_list(type: "lesson")` and `memory_search` per topic -- no existing lessons found
-7. **WEB DISCOVERY:** For topic "Loggly monitoring best practices":
-   - `web_fetch("https://docs.loggly.com/docs/pattern-detection")` -- fetched
-   - Browser tools search for "Loggly monitoring best practices 2026" -- discovers results from `community.loggly.com`, `blog.example.com/loggly-tips`, and `dev.to/loggly-patterns`
-   - `memory_search("Loggly pattern detection")` -- no existing overlap
-8. **CROSS-DOMAIN CORROBORATION:**
-   - Finding "Loggly Pattern Detection groups similar log entries": corroborated by 3 independent root domains (`docs.loggly.com`, `community.loggly.com`, `dev.to`) -- confidence: **high**
-   - Finding "Custom parsing rules improve detection by 40%": single source (`blog.example.com`) only -- confidence: **low**
-9. **STORAGE:**
-   - High-confidence finding (3 corroborating domains): `memory_save(key: "learn:loggly-monitoring:a1b2c3", content: "[confidence: high | corroborated: 3 | domains: docs.loggly.com, community.loggly.com, dev.to | verified: 2026-04-07] Loggly Pattern Detection groups similar log entries...", type: "lesson")`
-   - Low-confidence finding (1 source): `memory_save(key: "learn:loggly-monitoring:d4e5f6", content: "[confidence: low | corroborated: 1 | domains: blog.example.com | verified: 2026-04-07] Custom parsing rules improve detection by 40%...", type: "reference")` -- reference type, not auto-injected into prompts
-10. **JOURNAL UPDATE:** `vault_set("learning:ops-team:learner:journal", ...)` -- creates journal with `sessions_completed: 1`, topic_coverage for "Loggly monitoring best practices" (`searches_completed: 1`, `findings_stored: 2`, `sources_visited` with 4 URLs and their root domains)
-
-**Session 2 -- Topic Discovery + Source Contradiction**
-
-1. Schedule trigger fires again (next night). Trigger is enabled (operator can disable via `disable_trigger` if needed)
-2. **JOURNAL READ:** `vault_get("learning:ops-team:learner:journal")` returns existing journal from Session 1
-3. **SCOPE-DERIVED TOPICS:** Re-read `scope_keywords` from SQLite. Scope still includes `["monitoring", "loggly", "incident-response"]`. Journal shows "Loggly monitoring best practices" partially explored -- discover new sub-topic "Loggly alert endpoint configuration" within scope domain
-4. **WEB DISCOVERY:** Searches for "Loggly alert endpoint configuration":
-   - `web_fetch("https://docs.loggly.com/docs/alert-endpoints")` -- new URL, fetched
-   - Browser search discovers `dev.to/loggly-alert-patterns` -- new URL, fetched
-   - Browser search discovers `blog.example.com/loggly-tips` -- URL in `sources_visited`, TTL not expired (< 30 days) -- **skipped**
-   - `web_fetch("https://stackoverflow.com/questions/loggly-alerts")` -- new URL, fetched
-5. **CROSS-DOMAIN CORROBORATION:** Finding "Alert endpoints support webhook + email": corroborated by `docs.loggly.com` and `stackoverflow.com` -- confidence: **medium** (2 domains)
-6. **SOURCE CONTRADICTION:** `blog.example.com` (from Session 1 cache) claimed "Custom parsing rules improve detection by 40%". Two independent sources (`docs.loggly.com/benchmarks`, `community.loggly.com/thread/perf-tests`) contradict this claim with measured data showing 15%. This is the 3rd contradiction from `blog.example.com` across sessions
-   - Contradiction count >= 3 -- `blog.example.com` added to **deprioritized sources** list (canonical URL: `blog.example.com`, 90-day expiry: `2026-07-06`)
-   - Mirror detection: `blog-example.mirror.io` identified as mirror of `blog.example.com` via content fingerprint -- also deprioritized
-7. **STORAGE:** Medium-confidence finding stored as lesson. Previous low-confidence reference from `blog.example.com` unchanged (already stored as reference)
-8. **JOURNAL UPDATE:** `vault_set("learning:ops-team:learner:journal", ...)` -- `searches_completed` incremented, new sources added, deprioritized sources list updated with `blog.example.com` entry
-
-**Session 3 -- Duration Timeout + Graceful Exit**
-
-1. Schedule trigger fires (next night). `max_duration_minutes: 30` budget starts
-2. **JOURNAL READ:** `vault_get("learning:ops-team:learner:journal")` returns journal from Session 2 with deprioritized sources list
-3. **SCOPE-DERIVED TOPICS:** Re-read `scope_keywords`. Two topics to explore this session: "incident response automation patterns" (new) and "Loggly log parsing custom rules" (continuation)
-4. **TOPIC 1 -- "incident response automation patterns":**
-   - `web_fetch("https://www.pagerduty.com/resources/learn/incident-response/")` -- fetched
-   - Browser search returns results from `atlassian.com/incident-management` and `blog.example.com/incident-tips` -- `blog.example.com` is in deprioritized sources list, **skipped**
-   - Finding corroborated by 2 domains (`pagerduty.com`, `atlassian.com`) -- confidence: **medium**
-   - Stored as lesson
-5. **TOPIC 2 -- "Loggly log parsing custom rules" (partial):**
-   - `web_fetch("https://docs.loggly.com/docs/custom-parsing")` -- fetched
-   - **DURATION CHECK:** `max_duration_minutes` (30 min) checkpoint exceeded
-   - In-progress fetch completes (no mid-request abort), result processed and stored
-   - Remaining searches for this topic abandoned -- journal records partial progress
-6. **GRACEFUL EXIT:** Session ends cleanly. No data loss -- all completed fetches are stored, journal reflects actual progress
-7. **JOURNAL UPDATE:** `vault_set("learning:ops-team:learner:journal", ...)` -- `sessions_completed: 3`, partial progress for "Loggly log parsing custom rules" recorded, deprioritized source `blog.example.com` was skipped (confirmed in journal)
-
-### Corroboration Confidence
-
-| Corroborating domains | Confidence | Stored as | Auto-injected? |
-|---|---|---|---|
-| 3+ independent root domains | `high` | `lesson` | Yes |
-| 2 independent root domains | `medium` | `lesson` | Yes |
-| 1 source only | `low` | `reference` | No -- search-only, never auto-injected |
-
-Confidence is determined solely by cross-domain corroboration count. A finding from any domain can become a `lesson` if independently corroborated by 2+ other root domains. Single-source findings are always stored as `reference` regardless of domain. Sources with repeated contradictions (>= 3) are deprioritized with a 90-day expiry.
+1. Schedule trigger `learning-cycle-learner` fires for the `learner` subagent in ops-team (see [[Triggers#Execution Flow]]). Orchestrator routes deterministically — no LLM cost.
+2. **Readiness gates** pass: `bootstrapped=1`, `scope_keywords` present, 6-tool bundle available.
+3. **Journal Read:** `vault_get("learning:ops-team:learner:journal")` — loads prior state (or initializes empty on first run).
+4. **Topic Analysis:** Derives topics from `scope_keywords`, ranks by task-history gaps, checks existing memories to avoid re-learning.
+5. **Web Discovery:** Fetches sources via `web_fetch` + browser tools, skipping cached URLs (TTL-based) and deprioritized sources (90-day expiry).
+6. **Validation:** Cross-domain corroboration — 3+ independent root domains → high confidence (lesson), 2 → medium (lesson), 1 → low (reference only). Near-duplicate/mirror content counts as one source.
+7. **Storage:** `memory_save` with deterministic key `learn:{topic_slug}:{claim_hash}` for dedup. Capped at `max_learnings_per_session` (default 5).
+8. **Journal Update:** Persists progress, prunes expired deprioritized sources, sets next focus.
+9. **Duration budget:** If `max_duration_minutes` (default 30) exceeded, in-progress operation completes, then skips to journal update and exits gracefully.
 
 ### Failure: Web Tools Unavailable
 
-`web_fetch` and browser tools fail (network outage, service down).
-- --> Learning trigger fails -- task marked failed
-- --> Circuit breaker increments failure counter (see [[Triggers#Circuit Breaker]])
-- --> After 3 consecutive failures: trigger auto-disabled
-- --> Operator re-enables via `enable_trigger` once web tools are restored
-- --> No partial state corruption -- journal not updated on failed runs
+- Task fails — journal NOT updated (no partial corruption)
+- Circuit breaker increments; after 3 consecutive failures: trigger auto-disabled (see [[Triggers#Circuit Breaker]])
 
 ### Failure: Journal Corrupted
 
-`vault_get("learning:ops-team:learner:journal")` returns unparseable data (corrupted JSON, schema mismatch).
-- --> Non-fatal: treated as first run -- initialize empty journal
-- --> Existing memories in SQLite prevent duplicate storage (deterministic key format `learn:{topic_slug}:{claim_hash}` + `memory_search` dedup check)
-- --> Topic coverage and progression history lost, but no incorrect data injected
-- --> Next successful session creates a fresh journal
+- Non-fatal: treated as first run — existing memories prevent duplicate storage via dedup keys
+- Topic coverage lost but no incorrect data injected
 
 ### Sequence Diagram
 
 ```mermaid
 sequenceDiagram
     participant Cron as Schedule Trigger
-    participant Orch as Orchestrator
     participant SA as learner Subagent
     participant Skill as learning-cycle skill
-    participant DB as SQLite (scope_keywords)
     participant Vault as vault_get / vault_set
     participant Web as web_fetch / browser
     participant Mem as memory_save / memory_search
 
-    Note over Cron,Mem: Session 1: Scope-Derived Discovery
-    Cron->>Orch: delegateTask(team, task, subagent="learner")
-    Orch->>SA: invoke learner (deterministic routing)
-    SA->>Skill: follow learning-cycle.md steps
-    Skill->>Skill: Verify 6-tool bundle available
-    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
-    Vault-->>Skill: empty (first run)
-    Skill->>DB: Read scope_keywords
-    DB-->>Skill: ["monitoring", "loggly", "incident-response"]
-    Skill->>Mem: memory_list(type:lesson) + memory_search per topic
-    Mem-->>Skill: No existing knowledge
-    Skill->>Web: web_fetch + browser search across multiple domains
-    Web-->>Skill: Candidate findings from 4 sources
-    Skill->>Skill: Cross-domain corroboration: 3 domains → high, 1 domain → low
-    Skill->>Mem: memory_save(type:lesson) for high-confidence (3+ domains)
-    Skill->>Mem: memory_save(type:reference) for low-confidence (1 domain)
-    Skill->>Vault: vault_set("learning:ops-team:learner:journal", {sessions:1, sources_visited:...})
+    Cron->>SA: delegateTask (deterministic routing)
+    SA->>Skill: follow learning-cycle.md
+    Skill->>Skill: Readiness gates + 6-tool check
+    Skill->>Vault: vault_get(journal)
+    Vault-->>Skill: prior state (or empty)
+    Skill->>Skill: Derive topics from scope_keywords
+    Skill->>Web: Fetch sources (skip cached + deprioritized)
+    Web-->>Skill: Candidate findings
+    Skill->>Skill: Cross-domain corroboration
+    Skill->>Mem: memory_save (lessons + references)
+    Skill->>Vault: vault_set(journal with updated progress)
 
-    Note over Cron,Mem: Session 2: Contradiction → Deprioritized Source
-    Cron->>Skill: Trigger fires
-    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
-    Vault-->>Skill: Journal from Session 1
-    Skill->>DB: Read scope_keywords
-    Skill->>Web: Search new sub-topic, skip cached URLs
-    Web-->>Skill: Findings from 3 new sources
-    Skill->>Skill: Corroborate: 2 domains → medium
-    Skill->>Skill: Detect contradiction: blog.example.com claims contradicted 3x
-    Skill->>Skill: Mirror detection: blog-example.mirror.io → same content
-    Skill->>Mem: memory_save(type:lesson) for medium-confidence
-    Skill->>Vault: vault_set("learning:ops-team:learner:journal", {deprioritized: blog.example.com, expiry: 90d})
+    alt Duration budget exceeded
+        Skill->>Vault: vault_set(journal — partial progress)
+        Note over Skill: Graceful exit
+    end
 
-    Note over Cron,Mem: Session 3: Duration Timeout + Graceful Exit
-    Cron->>Skill: Trigger fires (max_duration: 30 min)
-    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
-    Vault-->>Skill: Journal with deprioritized sources
-    Skill->>DB: Read scope_keywords
-    Skill->>Web: Fetch topic 1 (blog.example.com skipped — deprioritized)
-    Web-->>Skill: Findings from 2 non-deprioritized sources
-    Skill->>Mem: memory_save(type:lesson) for corroborated finding
-    Skill->>Web: Fetch topic 2 (partial)
-    Skill->>Skill: Duration checkpoint exceeded (30 min)
-    Web-->>Skill: In-progress fetch completes (no mid-request abort)
-    Skill->>Mem: memory_save for completed fetch
-    Skill->>Vault: vault_set("learning:ops-team:learner:journal", {sessions:3, partial_progress:...})
-    Note over Skill: Graceful exit — remaining searches abandoned
-
-    Note over Cron,Mem: Failure: Web Tools Unavailable
-    Cron->>Skill: Trigger fires
-    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
-    Vault-->>Skill: Journal loaded
-    Skill->>Web: web_fetch(...)
-    Web-->>Skill: Network error / service down
-    Note over Skill: Task fails — journal NOT updated
-    Skill-->>Orch: Error: web tools unavailable
-    Note over Orch: Circuit breaker increments (3x → auto-disable)
-
-    Note over Cron,Mem: Failure: Journal Corrupted
-    Cron->>Skill: Trigger fires
-    Skill->>Vault: vault_get("learning:ops-team:learner:journal")
-    Vault-->>Skill: Unparseable JSON
-    Note over Skill: Non-fatal: treat as first run
-    Skill->>Skill: Initialize empty journal
-    Skill->>Mem: memory_search for dedup (existing memories prevent duplicates)
-    Note over Skill: Proceeds normally — topic coverage/progression lost but no incorrect data
+    alt Web tools fail
+        Web-->>Skill: Error
+        Note over Skill: Task fails — journal untouched
+    end
 ```
 
 ---
@@ -1150,6 +1043,11 @@ sequenceDiagram
 - [[Architecture-Decisions#ADR-35]] -- Readiness gates for trigger execution
 - [[Architecture-Decisions#ADR-38]] -- Stall detection architecture decision
 - [[Architecture-Decisions#ADR-37]] -- Self-reflection architecture decision
+- [[Architecture-Decisions#ADR-41]] -- Daily-ops vs org-ops concurrency
+- [[Architecture-Decisions#ADR-42]] -- `window` trigger type for continuous watch
+- [[Architecture-Decisions#ADR-43]] -- Work-handoff via `enqueue_parent_task`
+- [[Architecture-Decisions#ADR-44]] -- Activation Decision Framework
+- [[Tool-Guidelines#Activation Decision Framework]] -- When to use on-demand vs triggers
 
 ---
 
@@ -1280,6 +1178,125 @@ sequenceDiagram
         end
     end
 ```
+
+---
+
+## 19. Continuous-Watch Team with Work Handoff
+
+This scenario demonstrates the activation primitives introduced by ADR-41 through ADR-44 working together: a team on continuous watch during a bounded window detects an event, hands work to its parent, and the parent fans out a parallel research query across peers before executing a mutation. The walkthrough uses a generic "inventory-watcher" analogue and can be re-read with domain-specific names (trading, security, news, etc.) without structural changes.
+
+### Motivating Evidence: Serial Fan-out Cost (Pre-ADR-41)
+
+Before ADR-41/42, an orchestrator that needed answers from three peers invoked `query_team` sequentially because each child enforced the ADR-9 "one session per team" invariant. The live database recorded a single cycle of **1,136,410 ms ≈ 19 minutes** — eleven `query_team` calls, none overlapping. Each arrow below is a distinct blocking call:
+
+```mermaid
+sequenceDiagram
+    participant T as parent-orch
+    participant F as peer-A
+    participant S as peer-B
+    participant P as peer-C
+
+    Note over T: 19:10:04 cycle starts
+    T->>F: query_team (19:11:53)
+    F-->>T: result (200,891 ms)
+    T->>F: query_team (19:15:19)
+    F-->>T: empty (198,960 ms)
+    T->>S: query_team (19:18:51)
+    S-->>T: result (85,104 ms)
+    T->>P: query_team (19:20:21)
+    P-->>T: result (164,105 ms)
+    T->>S: query_team (19:23:42)
+    S-->>T: result (114,058 ms)
+    T->>P: query_team (19:25:47)
+    P-->>T: result (26,499 ms)
+    T->>P: query_team (19:27:10)
+    P-->>T: result (23,046 ms)
+    T->>F: query_team (19:30:33)
+    F-->>T: result (7,250 ms)
+    T->>S: query_team (19:30:46)
+    S-->>T: result (78,945 ms)
+    T->>P: query_team (19:32:14)
+    P-->>T: result (70,427 ms)
+    T->>P: mutate (19:33:35)
+    P-->>T: result (42,893 ms)
+    Note over T: cycle ends (≈19 min)
+```
+
+Wall-clock of the cycle equals the **sum** of child durations, not the max. ADR-41 removes the per-team single-flight for daily-ops so peers can run concurrently; `query_teams` (see [[Organization-Tools#query_teams — Parallel Fan-out]]) exposes that concurrency as a single tool call.
+
+### Happy Path: Window Tick → Event → Handoff → Parallel Research → Mutation
+
+1. **Bootstrap (setup).** Parent orchestrator creates a `window` trigger on the watcher child: `create_trigger(team="watcher", name="market-hours-watch", type="window", config={ watch_window: "30 9-16 * * 1-5", tick_interval_ms: 30000, max_tokens_per_window: 200000, max_ticks_per_window: 800, overlap_policy: "always-skip" }, subagent="event-scanner", skill="scan-window")`. Trigger is created `pending`, verified with `test_trigger`, then enabled (see [[Triggers#window Trigger Type]] and [[Tool-Guidelines#Trigger Tools]]).
+2. **Window opens.** At 09:30, the cron expression matches — engine transitions `market-hours-watch` from `WindowClosed` to `WindowOpen` (see [[Triggers#window Trigger Type]] state diagram).
+3. **Routine tick (no-op).** At 09:30:30 the engine dispatches a fresh disposable session to the watcher (ADR-10). The `event-scanner` subagent reads its cursor `event-scanner:last_scan_cursor` from memory, fetches the upstream feed via `web_fetch(url, rate_limit_key="upstream-feed")`, finds no new items past the cursor, and returns `{ "action": "noop", "reason": "no new items since 2026-04-15T09:30:00Z" }`. The engine records the cursor update and produces no notification, no parent-queue insertion. See [[Tool-Guidelines#No-op Tick Contract]].
+4. **Eventful tick.** At 10:47:30 a new item appears. The scanner records it, advances its cursor, and calls `enqueue_parent_task({ task: "new actionable event detected: <context>", priority: "high", correlation_id: "<uuid>" })`. The payload carries **context only, no subagent directive** — the parent still routes (ADR-40/ADR-43). See [[Organization-Tools#enqueue_parent_task — Work Handoff]].
+5. **Parent dequeues.** The parent orchestrator dequeues the high-priority task, consults the Activation Decision Framework ([[Tool-Guidelines#Activation Decision Framework]]), and recognises this is on-demand research (a specific event is already in hand) rather than recurring work.
+6. **Parallel fan-out.** Parent calls `query_teams([{team: "peer-A", query: "..."}, {team: "peer-B", query: "..."}, {team: "peer-C", query: "..."}], default_timeout_ms: 150000)`. Three child sessions run concurrently — wall-clock is `max(child durations)` rather than the sum. All three are **daily-ops** per ADR-41 and share the parent's SQLite WAL without serialisation.
+7. **Partial-failure tolerance.** `peer-C` times out; `peer-A` and `peer-B` return `{ok: true, result_or_error: ...}`. Parent evaluates partial results per [[Tool-Guidelines#query_teams Partial Failure]] — quorum met, proceeds without retry.
+8. **Mutation step.** Parent delegates a single mutating task to a specialist child via `delegate_task` (org-ops-free — `delegate_task` itself is daily-ops; any structural change inside the specialist remains single-flight per-team). Specialist returns within its own cap.
+9. **Window closes.** At 16:00 the cron no longer matches. Any in-progress tick completes; no new ticks start. Engine transitions to `WindowClosed`. The learner trigger (if configured for this team) then runs after window close per [[Self-Evolution#Interaction with `window` Triggers]].
+
+### Failure: Cursor Not Advanced
+
+The scanner detects an item, emits `enqueue_parent_task`, but crashes before writing the updated cursor.
+- → Next tick re-reads the unchanged cursor, detects the same item again, and **would** emit a duplicate handoff.
+- → Guard: `enqueue_parent_task` dedup window (default 60 s by `correlation_id`) absorbs the duplicate within the guard window. See [[Organization-Tools#enqueue_parent_task]].
+- → Outside the dedup window, the subagent's idempotency invariant requires gating the external side effect on cursor advancement; re-queuing the same event after the dedup expiry is a subagent-level bug (see [[Subagents#Window-Trigger Subagents]] Responsibilities template).
+
+Other failure modes (rate-limited handoff storms, `query_teams` partial failure, target saturation) are documented at their canonical locations: [[Organization-Tools#enqueue_parent_task — Work Handoff]] and [[Tool-Guidelines#query_teams Partial Failure]].
+
+### Sequence Diagram (new-architecture composite flow)
+
+```mermaid
+sequenceDiagram
+    participant Eng as Trigger Engine
+    participant W as watcher subagent
+    participant Mem as memory (cursor)
+    participant P as parent-orch
+    participant A as peer-A
+    participant B as peer-B
+    participant C as peer-C
+    participant Sp as specialist
+
+    Note over Eng: Window opens at 09:30 (watch_window cron)
+    loop tick_interval_ms = 30s
+        Eng->>W: dispatch fresh session (ADR-10)
+        W->>Mem: read event-scanner:last_scan_cursor
+        alt no new items
+            W-->>Eng: {action:"noop", reason:"..."} (see Tool-Guidelines#No-op)
+            Note over Eng: No notification, no parent queue, cursor updated
+        else event detected
+            W->>Mem: write updated cursor + event id
+            W->>P: enqueue_parent_task(context, priority:high, correlation_id)
+            Note over P: Parent orchestrator routes per ADR-40
+            P->>P: consult Activation Framework → on-demand fan-out
+            par daily-ops parallel
+                P->>A: query_teams child
+            and
+                P->>B: query_teams child
+            and
+                P->>C: query_teams child
+            end
+            A-->>P: {team:"A", ok:true, result_or_error:"..."}
+            B-->>P: {team:"B", ok:true, result_or_error:"..."}
+            C-->>P: {team:"C", ok:false, result_or_error:"saturation"}
+            Note over P: Partial failure tolerated (Tool-Guidelines#query_teams Partial Failure)
+            P->>Sp: delegate_task(mutation with synthesized context)
+            Sp-->>P: result
+        end
+    end
+    Note over Eng: Window closes at 16:00 — no new ticks
+```
+
+### Canonical Diagrams Referenced
+
+| Concept | Canonical page |
+|---------|---------------|
+| `query_teams` fan-out sequence | [[Organization-Tools#query_teams — Parallel Fan-out]] |
+| `enqueue_parent_task` handoff flowchart | [[Organization-Tools#enqueue_parent_task — Work Handoff]] |
+| `window` trigger state machine | [[Triggers#window Trigger Type]] |
+| Activation Decision Framework | [[Tool-Guidelines#Activation Decision Framework]] |
+| Daily-ops vs org-ops pool + mutex | [[Architecture#Execution Model]] |
 
 ---
 

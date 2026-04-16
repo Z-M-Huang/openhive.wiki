@@ -150,3 +150,38 @@ For early-exit monitoring behavior when a clean check completes, see [[Skills#Ea
 Subagents can identify issues in their own files (`subagent.md`, `skills/*.md`, `plugins/*.ts`) and draft proposals for changes. However, subagents do NOT apply changes directly. They escalate to the orchestrator for confirmation via the propose+confirm model.
 
 See [[Self-Evolution#Evolution Flow]] for the full propose+confirm sequence.
+
+---
+
+## Window-Trigger Subagents
+
+When a subagent is targeted by a `window` trigger (ADR-42; see [[Triggers#window Trigger Type]]), its Responsibilities section MUST declare three items explicitly — these are enforced invariants, not conventions:
+
+| Required Declaration | What It States |
+|----------------------|----------------|
+| **Cursor keys** | Exactly which memory keys the subagent reads at tick start and writes at tick end. Keys MUST be namespaced as `<subagent_name>:<cursor_name>` (e.g., `news-scanner:last_event_id`) to prevent collision when multiple subagents share a team. |
+| **No-op return contract** | Commitment to return `{ action: "noop", reason: string }` when the tick's scan finds nothing actionable. The trigger engine treats any other shape as a real result. See [[Tool-Guidelines#No-op Tick Contract]]. |
+| **Idempotency invariant** | One-sentence statement of why repeat ticks over the same data produce no duplicate work (typically "cursor advances monotonically and external side effects are gated by cursor"). |
+
+### Responsibilities Template (window-tick subagent)
+
+Copy this block into the subagent's Responsibilities section and fill in the blanks:
+
+```markdown
+## Responsibilities
+
+### Cursor keys
+- Reads: `<subagent_name>:last_scan_cursor` at tick start.
+- Writes: `<subagent_name>:last_scan_cursor`, `<subagent_name>:last_event_id` at tick end.
+- Namespace: all cursor keys prefixed with `<subagent_name>:` per [[Tool-Guidelines#Cursor Discipline]].
+
+### No-op return contract
+If the scan finds no new items beyond `last_scan_cursor`, this subagent returns:
+`{ "action": "noop", "reason": "no new items since <cursor value>" }`
+Any other structure is treated by the engine as a real result. See [[Tool-Guidelines#No-op Tick Contract]].
+
+### Idempotency invariant
+Cursor `<subagent_name>:last_scan_cursor` advances only when new items have been durably processed; external side effects (e.g., `enqueue_parent_task`) are gated by cursor advancement, so replay of a tick produces no duplicate work.
+```
+
+Teams whose subagents are NOT targeted by a `window` trigger do not need these declarations.

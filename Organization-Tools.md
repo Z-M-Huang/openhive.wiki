@@ -43,10 +43,12 @@ The AI SDK calls `execute()` directly on the tool object, which runs the busines
 |------|---------|-------------|
 | `spawn_team(name, config_path?, description?, scope_accepts?, init_context?, credentials?)` | Create a new team session from config. Optionally passes user context. Credentials are written directly to `team_vault` with `is_secret=1` (system-managed — not through the agent-facing `vault_set` tool). Child retrieves them with `vault_get`. Bootstrap task is auto-queued asynchronously (type: `bootstrap`, priority: critical). Returns `{ status: 'queued', bootstrap_task_id, message_for_user }` immediately — the caller MUST echo `message_for_user` to the user so they know the team is initialising. Bootstrap creates subagent definitions, skills, plugins, and active learning and reflection triggers per subagent (readiness gates per [[Architecture-Decisions#ADR-35]], deterministic routing per ADR-40). TaskConsumer posts `"[{name}] Team bootstrapped and ready."` to the originating channel once the bootstrap session completes. | Records parent-child in org tree. Validates config. Bootstrap task inherits originating channel. |
 | `delegate_task(team, task, priority?, overlap_policy?)` | Send a task to a child team. `overlap_policy` controls concurrency when the team already has an active task: `skip` (drop silently and return `status: 'skipped'`), `replace` (cancel the current task and enqueue the new one), `confirm` (return `{ requires_confirmation: true, message }` so the parent can seek user approval before re-invoking). Response: `{ status: 'queued' \| 'skipped' \| 'in_flight', task_id? }`. When `overlap_policy: 'confirm'`, no task is enqueued until the parent re-calls with explicit approval. | Validates caller is parent. Enqueues in priority queue. Threads originating channel for notification routing. |
-| `query_team(team, query)` | Synchronously query a child team and return its response | Validates caller is parent. |
-| `escalate(message, reason?)` | Send an issue to the caller's parent. Escalation chain: child -> parent -> main -> user (each level calls `escalate` to bubble up). | Delivers to immediate parent only. Logged with correlation ID. |
+| `query_team(team, query)` | Synchronously query a single child team and return its response. Prefer `query_teams` when querying 2 or more peers with independent inputs. | Validates caller is parent. |
+| `query_teams(targets[], default_timeout_ms?)` | Fan out queries to multiple children in parallel. `targets` = `{team, query, timeout_ms?}[]` (cap: 5). Returns `{team, ok, result_or_error}[]` with partial-result semantics — one child's failure does not fail the whole call. Wall-clock = `max(child_duration)`, not `sum(...)`. **Cancellation:** if the parent aborts mid-fan-out, outstanding child calls are cancelled and do not mutate children's queues. | Validates caller is parent of every target. Each child call counts against that child's `max_concurrent_daily_ops` (ADR-41). |
+| `escalate(message, reason?)` | **Notification only.** Send an informational message up the hierarchy to the caller's parent — does NOT create work in the parent's queue. Chain: child -> parent -> main -> user. For work handoff (parent should act), use `enqueue_parent_task`. | Delivers to immediate parent only. Logged with correlation ID. |
+| `enqueue_parent_task(task, priority, correlation_id?)` | **Work handoff to parent.** Write a task into the immediate parent's `task_queue` so the parent's orchestrator routes it (ADR-43). Payload carries context only, not subagent directives — the parent still decides routing, preserving ADR-40. `correlation_id` is an opaque string (engine generates one if omitted). Guard: per-child per-minute rate cap (default 10/min); same `correlation_id` within 60 s is deduplicated. | Validates caller's parent exists. |
 | `send_message(target, message)` | Direct message to parent or child | Validates target is caller's direct parent or child. |
-| `get_status(team?)` | Query status of managed teams | Returns only the caller's own children. Shows queue depth, current task, pending tasks. |
+| `get_status(team?)` | Query status of managed teams. Returns `{ active_daily_ops, saturation, org_op_pending, queue_depth, current_task?, pending_tasks[] }` per target (ADR-41). `saturation` is true when `active_daily_ops >= max_concurrent_daily_ops`. | Returns only the caller's own children. |
 | `list_completed_tasks(team?, since?, limit?)` | Query completed tasks from `task_queue`. Default: caller's own team, last 7 days, limit 50. Returns: task_id, duration_ms, status (`done`/`failed`/`cancelled`), result_snippet (first 200 chars), created_at. Evidence source for self-reflection sessions. See [[Architecture-Decisions#ADR-37]]. | Read-only. Validates caller is parent of target team (or own team). |
 | `list_teams(recursive?)` | List child teams with descriptions, scope keywords, and status for routing decisions | Returns only the caller's own children (and optionally their descendants). Provides team name, description, keywords, status, queue depth. |
 | `update_team(team, scope_add?, scope_remove?)` | Add or remove scope keywords for a child team. No learning-specific fields — `scope_keywords` changes affect the next learning cycle automatically. | Validates caller is parent. Cannot leave team with zero scope. Returns resulting scope. |
@@ -59,6 +61,74 @@ The AI SDK calls `execute()` directly on the tool object, which runs the busines
 > **Note:** The trust management tools (`add_trusted_sender`, `revoke_sender_trust`, `list_trusted_senders`) are available to the main agent only. Child teams cannot manage sender trust.
 
 > **Note:** `list_completed_tasks` returns historical task records for evidence gathering (e.g., self-reflection sessions). For real-time queue state, use `get_status`.
+
+#### `query_teams` — Parallel Fan-out
+
+Canonical fan-out pattern for querying multiple peers concurrently. Wall-clock becomes `max(child_duration)` instead of `sum(...)`, the primary fix for the 19-minute serial `query_team` chain documented in [[Scenarios#19-Minute Trading Cycle Evidence]].
+
+```mermaid
+sequenceDiagram
+    participant Parent as Parent Team
+    participant A as Child A
+    participant B as Child B
+    participant C as Child C
+
+    Parent->>Parent: query_teams([A, B, C], default_timeout_ms=150000)
+    par parallel fan-out
+        Parent->>A: query
+    and
+        Parent->>B: query
+    and
+        Parent->>C: query
+    end
+    A-->>Parent: {team:"A", ok:true, result_or_error:"..."}
+    B-->>Parent: {team:"B", ok:false, result_or_error:"timeout"}
+    C-->>Parent: {team:"C", ok:true, result_or_error:"..."}
+    Note over Parent: wall-clock = max(child_duration)<br/>partial-result tolerated
+```
+
+**Result shape:** each entry is `{team: string, ok: boolean, result_or_error: string}`. On success `ok: true` and `result_or_error` contains the child's response. On failure `ok: false` and `result_or_error` contains the error message.
+
+**Rules:**
+- Fan-out cap: 5 children per call. Higher fan-outs must be split across multiple calls or reconsidered. Calling with 1 target is allowed but `query_team` (singular) is preferred.
+- Each child call consumes a slot in the target's daily-ops pool (ADR-41). If the target is saturated, it returns a `saturation` error for that child — siblings continue.
+- Per-child `timeout_ms` overrides `default_timeout_ms`. Expired children return `{ok: false, error: "timeout"}`.
+- **Partial-result semantics:** orchestrator decides whether to proceed with partial results or retry the failed subset. Documented in [[Tool-Guidelines#query_teams Partial Failure]].
+- **Cancellation:** parent abort cancels all outstanding child calls; no child queue mutation for cancelled calls.
+
+#### `enqueue_parent_task` — Work Handoff
+
+Canonical work-handoff pattern from child to immediate parent (ADR-43). Preserves ADR-40 hierarchy: the payload carries context only; the parent's orchestrator still routes.
+
+```mermaid
+flowchart LR
+    subgraph Child[Child Team - e.g., during window tick]
+        CE[Event detected]
+        CE --> CC{Signal type?}
+    end
+
+    CC -->|informational| Esc[escalate<br/>upward notification<br/>no parent queue insertion]
+    CC -->|work handoff| EPT[enqueue_parent_task<br/>priority + context + correlation_id]
+
+    subgraph Parent[Parent Team]
+        PQ[task_queue<br/>priority admission - ADR-9]
+        PO[Orchestrator<br/>routing decision - ADR-40]
+        PS[Subagent executes]
+        PQ --> PO
+        PO --> PS
+    end
+
+    EPT --> PQ
+    Esc -. info only .-> PO
+```
+
+**Guards:**
+- **Rate cap:** per-child per-minute enqueue cap (default 10 / min).
+- **Dedup:** same `correlation_id` within 60 s window is deduplicated.
+
+**When to choose which:**
+- `escalate` — "I observed X, FYI." Parent decides whether to act.
+- `enqueue_parent_task` — "I observed X; please do Y. Priority: high." Work enters the parent's queue directly.
 
 ### vault-tools.ts
 
@@ -110,7 +180,7 @@ For SSRF protection, domain allowlist, and BrowserRelay lifecycle, see [[Browser
 
 | Tool | Purpose | Enforcement |
 |------|---------|-------------|
-| `web_fetch(url, method?, headers?, body?)` | Fetch a URL and return the response body | SSRF protection via `validateBrowserUrl()`. Domain allowlist enforced. |
+| `web_fetch(url, method?, headers?, body?, rate_limit_key?)` | Fetch a URL and return the response body. Optional `rate_limit_key` selects a per-team per-domain token bucket configured in [[Team-Configuration]] — useful for `window`-trigger ticks that scan external sources on every tick. | SSRF protection via `validateBrowserUrl()`. Domain allowlist enforced. Unknown `rate_limit_key` falls back to no extra throttling (domain allowlist still applies). |
 
 For the canonical specification, see [[Browser-Proxy#Web Fetch Tool]].
 
@@ -218,17 +288,47 @@ When creating teams without a `config_path`, providing `scope_accepts` keywords 
 
 ---
 
+## Concurrency Classification
+
+Every tool is either **daily-ops** (can run concurrently with other daily-ops on the same team, up to `max_concurrent_daily_ops`) or **org-ops** (single-flight per team via the per-team mutex). See [[Architecture#Execution Model]] for the canonical pool + mutex diagram and [[Architecture-Decisions#ADR-41 Daily-ops vs Org-ops Concurrency]] for the six resource classes.
+
+| Tool | Class | Notes |
+|------|-------|-------|
+| `delegate_task` | daily-ops | Insert is append-only; task consumption is single-threaded per team. |
+| `query_team`, `query_teams` | daily-ops | Read-heavy peer RPC. Each child call consumes a slot in the target's daily-ops pool. |
+| `escalate` | daily-ops | Append-only notification. |
+| `enqueue_parent_task` | daily-ops | Priority queue insert at parent. |
+| `send_message` | daily-ops | Append-only. |
+| `get_status`, `list_teams`, `list_completed_tasks` | daily-ops | Read-only. |
+| `list_trusted_senders` | daily-ops | Read-only. |
+| `memory_save`, `memory_delete`, `memory_search`, `memory_list` | daily-ops | Per-`subject_key` lock on writes (class 3); FTS index follows (class 4). |
+| `vault_get` | daily-ops | Read-only. |
+| `vault_set` (non-secret), `vault_delete` (non-secret), `vault_list` | daily-ops | Version-check upsert (class 3). |
+| `web_fetch` | daily-ops | Network I/O only; per-domain rate buckets optional. |
+| `browser_*` | daily-ops | Subject to team's BrowserRelay session; not a DB write. |
+| `create_trigger`, `enable_trigger`, `disable_trigger`, `test_trigger`, `list_triggers` | daily-ops | Trigger engine ops; `trigger_configs.active_task_id/overlap_count` mutations are serialized by the engine itself. |
+| `search_skill_repository` | daily-ops | Read-only. |
+| `spawn_team`, `shutdown_team`, `update_team` | **org-ops** | Structural topology (class 5). |
+| `update_trigger` | **org-ops** | Structural config change (class 5). |
+| `vault_set` (secret rows, `is_secret=1`) | **org-ops** | Governance / security state (class 6). |
+| `register_plugin_tool` | **org-ops** | Plugin lifecycle (class 6). |
+| `add_trusted_sender`, `revoke_sender_trust` | **org-ops** | Security state (class 6). |
+
+Org-ops take the per-team mutex: in-flight daily-ops are allowed to drain, new daily-ops admission is blocked, then the org-op runs single-flight. No mid-flight abort.
+
+---
+
 ## Task Queue
 
 Each team has a **priority admission-order queue** managed in SQLite.
 
 ### Behavior
 
-- One active session per team (no duplicate sessions for the same team)
+- **Daily-ops** are concurrent up to `max_concurrent_daily_ops` (default 5) per team. **Org-ops** are single-flight per team via the mutex. See [[Architecture#Execution Model]].
 - `delegate_task` adds tasks to the queue with an optional priority (default: `normal`)
 - Tasks are ordered by priority level, then FIFO within the same priority
-- **No mid-task preemption** -- only pending tasks can be reordered
-- `get_status` returns queue depth, current task, and pending tasks
+- **No mid-task preemption** -- only pending tasks can be reordered (ADR-9; applies to org-ops and structural work. Daily-ops admission is unordered within the cap by design)
+- `get_status` returns `{ active_daily_ops, saturation, org_op_pending, queue_depth, current_task?, pending_tasks[] }`
 - Queue state is durable in SQLite -- survives container restarts
 
 ### Priority Levels

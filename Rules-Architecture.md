@@ -63,7 +63,9 @@ Apply to every agent in the system unconditionally. These rules are compiled int
 
 Agents cannot modify or override system rules. The behavioral guidance rules are loaded into the prompt at cascade Tier 1 (highest precedence). The code-enforced invariants operate independently of the prompt.
 
-System rules ship baked into the container image at `/app/system-rules/`. They include: core agent interaction patterns, main agent identity and orchestration instructions, SDK capabilities reference, sender trust framework, structured task workflow, tool selection guidelines, and system-level skills (learning and reflection cycles). See [[Architecture#Data Layout]] for the full directory structure.
+System rules ship baked into the container image at `/app/system-rules/`. They include: core agent interaction patterns, main agent identity and orchestration instructions, SDK capabilities reference, sender trust framework, structured task workflow, **activation-mode selection** (see [[Tool-Guidelines#Activation Decision Framework]] — ADR-44), tool selection guidelines, and system-level skills (learning and reflection cycles). See [[Architecture#Data Layout]] for the full directory structure.
+
+**Tier 1 distribution of the Activation Decision Framework.** Because the framework teaches orchestrators *when* work is on-demand vs trigger-scheduled vs continuous-watch, it MUST reach every team uniformly. Placing it at Tier 1 (system rules) means every existing team (main, and every child team) and every future team inherits it automatically — no per-team YAML edits required. Reflection cycles ([[Self-Evolution#Self-Reflection]]) flag repeated on-demand use of patterns that should be trigger-driven.
 
 ### Admin Org Rules
 

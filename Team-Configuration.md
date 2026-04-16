@@ -13,6 +13,8 @@ The team manifest (`config.yaml`) is written by `spawn_team` and contains:
 | `mcp_servers` | External MCP servers to connect | `[loggly-mcp]` |
 | `provider_profile` | AI provider profile from `providers.yaml` | `default-sonnet` |
 | `maxTurns` | Max tool-use steps per session (default: 50) | `50` |
+| `max_concurrent_daily_ops` | Concurrent daily-ops sessions cap per [[Architecture-Decisions#ADR-41 Daily-ops vs Org-ops Concurrency]] (default: 5). Org-ops remain single-flight regardless. | `5` |
+| `rate_limit_buckets` | Per-team per-domain token buckets used by `web_fetch(..., rate_limit_key)`. See [[#Rate-Limit Buckets]]. | see below |
 
 Scope keywords are stored separately in the SQLite `scope_keywords` table, not in config.yaml.
 
@@ -176,3 +178,37 @@ Learning is controlled entirely through triggers — there is no `autonomous_lea
 Learning topics are derived from the team's `scope_keywords` — changes to scope keywords automatically affect the next learning cycle without any config update.
 
 For learning cycle phases, see [[Self-Evolution#Autonomous Learning]]. For trigger configuration, readiness gates, and management, see [[Triggers#Learning Trigger]].
+
+---
+
+## `window` Trigger Configuration
+
+Continuous-watch duties (e.g., market-hours monitoring) use the `window` trigger type (ADR-42). The trigger is created via `create_trigger(team, name, type: "window", config, ...)` — its config is stored in `trigger_configs.config` as JSON.
+
+| Field | Purpose | Default |
+|-------|---------|---------|
+| `watch_window` | Cron expression defining when polling is active (open on entering minute, close on the next non-matching minute) | required |
+| `tick_interval_ms` | Cadence within the open window | `30000` (30 s) |
+| `max_tokens_per_window` | Hard cap on total token consumption per window occurrence | required |
+| `max_ticks_per_window` | Hard cap on number of ticks per window occurrence | required |
+| `overlap_policy` | Reuses existing trigger overlap policy (`skip-then-replace`, `always-skip`, `always-replace`, `allow`) — applies when a prior tick is still running | `always-skip` |
+
+**Subagent side:** the window-tick subagent's Responsibilities MUST declare cursor keys, no-op return contract, and the idempotency invariant (see [[Subagents#Window-Trigger Subagents]]).
+
+For the state machine, overlap semantics, and work-handoff pattern, see [[Triggers#window Trigger Type]]. For the LLM-facing "why window ticks feel long-running" explainer, see [[Tool-Guidelines#Why window ticks feel long-running]].
+
+---
+
+## Rate-Limit Buckets
+
+Teams that hit external sources on every tick (common for `window` triggers scanning news or price feeds) should declare per-domain rate-limit buckets so the `web_fetch` tool can apply token-bucket throttling deterministically rather than relying on LLM judgement.
+
+`rate_limit_buckets` is a map of `rate_limit_key` → bucket config:
+
+| Bucket Field | Purpose |
+|--------------|---------|
+| `domain` | Domain or host this bucket applies to (e.g., `api.example.com`) |
+| `rps` | Refill rate (requests per second) |
+| `burst` | Bucket capacity (max burst size) |
+
+Callers invoke `web_fetch(url, method?, headers?, body?, rate_limit_key)`; the engine looks up the bucket and blocks until a token is available or the request is rejected on cap. A missing or unknown `rate_limit_key` falls back to the domain allowlist only (no extra throttling). See [[Organization-Tools#web-fetch-tool.ts]].

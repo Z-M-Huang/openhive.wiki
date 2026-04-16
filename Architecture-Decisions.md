@@ -124,6 +124,7 @@ This is a living document. New ADRs are added as the system evolves. Fully super
 ### ADR-9: Priority Admission-Order Task Queue (No Mid-Task Preemption)
 
 **Status:** Accepted
+**Superseded (partial):** The "one session per team" invariant is relaxed by [[#ADR-41 Daily-ops vs Org-ops Concurrency]] for daily-ops operations, and the trigger-type set is extended by [[#ADR-42 window Trigger Type for Continuous Watch]]. Priority admission order and no-mid-task preemption remain in force for org-ops and for the structural path.
 
 **Context:** Each team runs one session. Multiple callers may delegate tasks to the same team concurrently. A naive FIFO queue ignores urgency. Preemption (interrupting a running task for a higher-priority one) was considered but creates complex rollback and consistency problems.
 
@@ -518,82 +519,16 @@ Implementation adds ~550 lines of new TypeScript. Two new SQLite tables are crea
 
 **Status:** Accepted (Supersedes credentials section of ADR-5)
 
-**Context:** Teams need to persist two classes of data beyond the memory system: secrets (API keys, tokens) currently stored in config.yaml and accessed via the legacy credential accessor (now removed), and team state (operational config, cached data, learning progress) for which no storage mechanism exists. The memory system (ADR-29) is designed for knowledge that gets injected into prompts or searched semantically, not for machine-consumed operational state. Credentials in config.yaml are a filesystem artifact inconsistent with the SQLite-only direction (ADR-29). Simply moving them to a team-writable table would regress the security model — currently teams can only READ credentials via the legacy accessor, never write or delete them. The architecture also has three durable mediums (memory, files, and now vault), and teams need clear guidance on when to use which.
+**Context:** Teams need two classes of durable data beyond memory: secrets (API keys, tokens) and team state (operational config, learning journals). Memory (ADR-29) is for prompt-injected knowledge, not machine-consumed state. Credentials in config.yaml are a filesystem artifact inconsistent with the SQLite-only direction.
 
-**Decision:** Add a `team_vault` SQLite table with enforced write-access separation between secrets and team state.
-
-#### Schema
-
-The `team_vault` table stores key-value pairs per team. Each row contains: `team_name`, `key` (unique per team), `value` (JSON-encoded), `is_secret` flag (0 = team-writable state, 1 = system-managed secret), `updated_by` (audit trail), and timestamps.
-
-#### Write-Access Separation
-
-| `is_secret` | Who can write | Who can read | Who can delete |
-|-------------|--------------|-------------|----------------|
-| `1` (secret) | System only: `spawn_team`, migration, admin API | Team via `vault_get` | System only: `shutdown_team` |
-| `0` (state) | Team via `vault_set` | Team via `vault_get` | Team via `vault_delete` |
-
-**Enforcement:** `vault_set` and `vault_delete` reject operations on `is_secret = 1` rows with a clear error: `"Secret entries are system-managed. Use spawn_team to update credentials."` This preserves the existing invariant that teams cannot modify their own credentials (identical to the config.yaml governance guard).
-
-#### Vault Tools (vault-tools.ts)
-
-| Tool | Purpose | Secret behavior |
-|------|---------|-----------------|
-| `vault_set(key, value)` | Store a team-state value. JSON-encoded. | Rejects if key exists with `is_secret = 1`. |
-| `vault_get(key)` | Retrieve a value. | Works for both secrets and state. Secret values scrubbed from audit logs. |
-| `vault_list()` | List all keys for the team. | Values omitted for `is_secret = 1` entries (keys shown). |
-| `vault_delete(key)` | Delete a team-state entry. | Rejects if key has `is_secret = 1`. |
-
-The legacy credential accessor is removed entirely. Teams use `vault_get(key)` to access both secrets and state. The implementation must scan `.run/teams/*/{skills,subagents,team-rules,org-rules}/*.md` for legacy credential accessor references and replace them with `vault_get` during the bootstrap migration step.
-
-#### Lifecycle Semantics
-
-| Event | Vault data | Notes |
-|-------|-----------|-------|
-| Session idle timeout | **Preserved** | Session stops, data stays in SQLite. Follows same model as ADR-16. |
-| Container restart | **Preserved** | SQLite survives restarts. Vault data recovered alongside memory, triggers, org tree. |
-| Explicit `shutdown_team` | **Deleted** | All team-scoped rows removed, same as memories, triggers, task queue. |
-| `shutdown_team(cascade: true)` | **Deleted recursively** | Same as above, depth-first for all descendants. |
-
-#### Credential Migration Procedure
-
-- **When**: At bootstrap, before any team sessions start
-- **How**: For each team with a `credentials:` section in config.yaml:
-  1. For each credential key-value pair:
-     - If key already exists in `team_vault`: **config.yaml wins** (operator may have updated it since last migration). UPDATE the vault row.
-     - If key does not exist: INSERT into `team_vault` with `is_secret = 1`, `updated_by = 'migration'`
-  2. Scan `.run/teams/{name}/{skills,subagents,team-rules,org-rules}/*.md` — replace legacy credential accessor calls with `vault_get`
-  3. Remove `credentials:` section from config.yaml
-  4. Write updated config.yaml
-- **Idempotent**: Safe to run multiple times. Config.yaml-wins rule prevents stale vault data.
-- **No fallback**: config.yaml is never checked for credentials post-migration.
-- **Fail-loud per team**: If migration fails for a team, log error and quarantine that team (skip it, let others start). Do NOT halt the entire bootstrap.
-- **Dry-run mode**: Implementation must support `--dry-run` flag that reports what would change without modifying anything. Operators run this before upgrading.
-
-`spawn_team` changes: When `spawn_team` receives `credentials` parameter, write to `team_vault` with `is_secret = 1`, `updated_by = 'system'` (instead of config.yaml). Bootstrap task instructions reference `vault_get` (the legacy credential accessor is no longer available).
-
-Credential scrubber integration: On `spawn_team`, credential values from `team_vault WHERE is_secret = 1` are extracted and registered with `SecretString[]` for the session. On session re-spawn after idle, re-read secrets from vault and rebuild `SecretString[]` set.
-
-#### Data Store Decision Tree
-
-Teams have three durable stores. See [[Team-Configuration#Data Store Decision Tree]] for the full decision framework.
-
-| Use Case | Store | Why |
-|----------|-------|-----|
-| API keys, tokens | Vault (`is_secret=1`) | Never in prompts, scrubbed, team read-only |
-| Service config, endpoints | Vault (`is_secret=0`) | Operational data, not knowledge |
-| Learning progression journal | Vault (`is_secret=0`) | Machine-consumed tracking state |
-| Learned best practices | Memory (`lesson`) | Auto-injected into prompts |
-| Team decisions with rationale | Memory (`decision`) | Auto-injected into prompts |
-| External doc URLs | Memory (`reference`) | Searchable knowledge |
-| Generated reports, exports | Files | Artifacts, not key-value state |
+**Decision:** Add a `team_vault` SQLite table with enforced write-access separation: `is_secret = 1` rows are system-managed (read-only to teams via `vault_get`), `is_secret = 0` rows are team-writable via `vault_set`/`vault_delete`. Legacy credential accessor removed; bootstrap migration moves credentials from config.yaml to vault.
 
 **Consequences:**
-- Single source of truth for credentials (SQLite) replaces filesystem artifact (config.yaml)
-- Write-access separation preserves the existing invariant: teams cannot modify their own secrets
-- Generic team state storage enables structured operational data without misusing the memory system
-- Legacy credential accessor removal is a breaking change — mitigated by automated runtime artifact scanning during migration
-- Admin dashboard vault browser: show keys and metadata only, never show values for `is_secret = 1` entries (even masked)
+- Single source of truth for credentials (SQLite) replaces filesystem artifact
+- Write-access separation preserves the invariant: teams cannot modify their own secrets
+- Generic team state storage enables operational data without misusing memory
+
+See [[Team-Configuration#Credentials]] for access patterns, [[Team-Configuration#Data Store Decision Tree]] for vault vs memory vs files guidance, [[Organization-Tools#vault-tools.ts]] for tool definitions, and [[Scenarios#15. Credential Migration]] for the migration walkthrough.
 
 ---
 
@@ -603,162 +538,22 @@ Teams have three durable stores. See [[Team-Configuration#Data Store Decision Tr
 
 **Superseded:** Bootstrap section superseded by [[Architecture-Decisions#ADR-35]]. Team-level learning trigger approach superseded by [[Architecture-Decisions#ADR-40]] — learning is now subagent-level.
 
-**Context:** Teams start with only bootstrap context and accumulate knowledge only through assigned tasks. Relevant external knowledge (best practices, tool updates, security advisories) goes undiscovered. Manual knowledge curation doesn't scale. The existing trigger engine (ADR-7) provides scheduling, the memory system (ADR-29) provides knowledge storage, and the self-evolution model provides a precedent for agents improving themselves.
+**Context:** Teams start with only bootstrap context and accumulate knowledge only through assigned tasks. Relevant external knowledge (best practices, tool updates, security advisories) goes undiscovered. Manual knowledge curation doesn't scale.
 
-**Decision:** Add a system skill (`/app/system-rules/skills/learning-cycle.md`) that defines a structured learning workflow. A learning trigger is created per subagent at bootstrap, named `learning-cycle-{subagent}` (active with readiness gates — see ADR-35, scoped to subagents per ADR-40). The readiness gates are evaluated at runtime before each learning cycle executes. The skill composes existing tools (`web_fetch`, browser tools, memory tools, vault tools) — no new tools or tables. Main agent has no learning triggers (it has no subagents).
+**Decision:** Add a system skill (`/app/system-rules/skills/learning-cycle.md`) implementing a 6-phase learning cycle (Journal Read → Topic Analysis → Web Discovery → Validation → Storage → Journal Update). A learning trigger `learning-cycle-{subagent}` is created per subagent at bootstrap (active with readiness gates per ADR-35, scoped to subagents per ADR-40). The skill composes existing tools (`web_fetch`, memory, vault) — no new tools or tables. Main agent has no learning triggers (no subagents).
 
-#### Session-Based Source Validation
-
-Confidence is determined by **cross-domain corroboration** — how many different root domains independently confirm a finding.
-
-| Independent Root Domains | Confidence | Storage Type |
-|--------------------------|------------|--------------|
-| 3+ different root domains | high | lesson |
-| 2 different root domains | medium | lesson (if meets `min_confidence`) |
-| 1 source only | low | reference only |
-
-**Key rules:**
-
-- **Different root domains required.** `docs.loggly.com` and `community.loggly.com` are subdomains of the same root (`loggly.com`) and count as ONE domain. `loggly.com` and `stackoverflow.com` are two different root domains.
-- **ccTLD handling.** Country-code domains like `bbc.co.uk` count as a single root domain (`bbc.co.uk`), not two.
-- **Near-duplicate content is one source.** If two different domains serve >90% similar content (mirrors, syndication, scraped copies), they count as ONE source regardless of domain. This is an LLM judgment call based on content independence — not a mechanical similarity metric. An agent judging 85% textual similarity but substantively mirrored content should still count it as one source.
-- **Cold-start path.** A well-corroborated finding (3+ independent domains) can become a lesson within a single learning session — no multi-session requirement.
-
-##### Deprioritized Sources
-
-Sources that repeatedly provide contradicted information are tracked in the vault journal under `deprioritized_sources`. This prevents the learning cycle from wasting time on unreliable sources.
-
-**Constraints:**
-
-1. **canonical URL key** — URLs are normalized: lowercase, trailing slash stripped, query parameters removed. Only scheme + host + path are kept (`https://example.com/path`).
-2. **3+ contradictions trigger deprioritization** — contradiction count accumulates across sessions via the journal. A source is deprioritized only after 3 or more findings from it are contradicted by better-corroborated sources.
-3. **Capped at 50 entries** — when the list exceeds 50, prune expired entries first, then remove the oldest remaining entries.
-4. **90-day expiry** — deprioritized entries expire after 90 days. Sources can be re-evaluated after expiry (sites improve, content changes).
-5. **Oldest expire first** — when pruning, entries closest to expiry are removed first.
-
-##### Mirror Detection
-
-Near-duplicate content from different domains counts as ONE source for corroboration purposes. The agent uses LLM judgment to assess content independence — not a mechanical word-overlap metric. The >90% similarity threshold is a design guideline; the agent should count substantively mirrored content as one source even if measured similarity is slightly below 90%.
-
-Examples of mirrors: syndicated articles republished verbatim, scraped documentation mirrors, content farms re-hosting official docs. Examples of independent sources: a blog post that references official docs but adds original analysis, a Stack Overflow answer that confirms the same claim with different reasoning.
-
-#### Learning Configuration
-
-Learning requires no per-team config. Bootstrap creates an active `learning-cycle-{subagent}` trigger per subagent (readiness gates evaluated at runtime; see ADR-35). Main agent is excluded (per ADR-40).
-
-**System defaults** (not configurable per team):
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `max_learnings_per_session` | 5 | Cap on new memory entries per learning cycle |
-| `min_confidence` | medium | Minimum confidence level to store a finding |
-| `max_duration_minutes` | 30 | Session duration budget; checked before each topic iteration and URL fetch |
-
-
-#### Learning Progression Journal
-
-Each learning session reads and writes a **learning journal** stored in the vault. This journal tracks what's been covered, when, and what to focus on next.
-
-The journal is stored as JSON via `vault_set("learning:{team}:{subagent}:journal", ...)` and contains:
-
-| Field | Purpose |
-|---|---|
-| `last_run` | Timestamp of most recent cycle |
-| `sessions_completed` | Total cycle count |
-| `topic_coverage` | Per-topic tracking: last searched, finding counts (stored/discarded), consecutive no-findings counter, next focus area, and visited source URLs with TTL metadata |
-| `deprioritized_sources` | URLs with 3+ contradicted findings, temporarily excluded (90-day expiry) |
-
-**Source cache with TTL** (not permanent bans): URLs in `sources_visited` expire after a configurable TTL (default: 30 days). After expiry, the URL can be re-visited — pages change, docs get updated. `yielded_finding: true` URLs are re-checked on freshness rotation. `yielded_finding: false` URLs are only re-visited after TTL expiry.
-
-**Journal size management**: When a topic's `sources_visited` exceeds 50 entries, prune expired entries first, then oldest `yielded_finding: false` entries.
-
-**Progression rules:**
-
-1. **Start of session**: Read journal via `vault_get("learning:{team}:{subagent}:journal")`. If no journal or journal corrupted (non-fatal — treat as first run).
-2. **Skip recently covered**: If a topic was searched within the current schedule period, skip it unless `next_focus` is set (deeper material to explore).
-3. **Skip cached URLs**: When processing search results, skip URLs in `sources_visited` that haven't expired (< TTL age).
-4. **Depth progression**: Each session picks up from `next_focus`. After 2 consecutive low-yield follow-ups on the same `next_focus`, clear it and return to breadth-first for that topic.
-5. **Freshness rotation**: Topics not searched in >2x schedule interval get priority for update checks. During freshness, re-fetch previously useful sources (`yielded_finding: true`) to check for updates.
-6. **Exhaustion marking**: When `consecutive_no_findings >= 3` (configurable), deprioritize the topic. Exhausted topics are only re-checked on freshness rotation. `consecutive_no_findings` resets to 0 when a finding is stored.
-7. **End of session**: Update journal via `vault_set("learning:{team}:{subagent}:journal", <updated JSON>)`.
-
-#### Learning Cycle (6 Phases)
-
-The system skill defines six phases. For phase details, see [[Self-Evolution#6-Phase Learning Cycle]].
-
-| Phase | Key Activities |
-|---|---|
-| **Journal Read** | Load journal from vault; initialize on first run or corruption |
-| **Topic Analysis** | Derive topics from `scope_keywords`; rank by task-history gaps, `next_focus` hints, and freshness needs; review existing memories to avoid re-learning |
-| **Web Discovery** | Fetch known URLs via `web_fetch`; browse interactively for new sources; skip cached URLs; filter against existing knowledge via `memory_search` |
-| **Validation** | Cross-domain corroboration (3+ roots → high, 2 → medium, 1 → low); mirror detection; recency and contradiction checks against existing memories |
-| **Storage** | 2+ independent root domains → `lesson` type; single-source → `reference` only. Key format: `learn:{topic_slug}:{claim_hash}` for dedup. Contradictions flagged, not auto-superseded. Capped at `max_learnings_per_session`. |
-| **Journal Update** | Persist updated journal, prune expired deprioritized sources, set next focus. Non-notifying by default — significant findings escalated to parent. |
-
-#### Bootstrap Integration
-
-During bootstrap, the system creates an active `learning-cycle-{subagent}` schedule trigger per subagent (e.g., `learning-cycle-learner`), with readiness gates per ADR-35. Main agent is excluded — it has no subagents (ADR-40). The trigger runs nightly at 2 AM base time with per-team jitter (0–30 minute offset, deterministic from team name hash) to prevent simultaneous firing across teams.
-- **Re-bootstrap safe** — if the trigger already exists, bootstrap skips creation (no duplicates).
-- **Active with readiness gates (ADR-35)** — the trigger is active but readiness gates (bootstrapped=1, scope_keywords, 6 tools) are checked at runtime before each cycle executes.
-
-Trigger management is parent-only (per Triggers.md). The parent handles:
-- **Enable**: `enable_trigger(team, "learning-cycle-learner")` when the subagent is ready to learn
-- **Disable**: `disable_trigger(team, "learning-cycle-learner")` — current session completes, next firing skipped
-- **Manual test**: `test_trigger(team, "learning-cycle-learner")` — subagents cannot self-trigger
-
-#### Required Tools (Runtime Bundle Check)
-
-When a `learning-cycle-{subagent}` trigger fires, the skill checks that all 6 required tools are available in the team's `allowed_tools` before proceeding:
-
-1. `web_fetch` (primary web access)
-2. `vault_set` (learning journal writes)
-3. `vault_get` (learning journal reads)
-4. `memory_save` (store findings)
-5. `memory_search` (dedup check)
-6. `memory_list` (memory budget check)
-
-If any of the 6 tools are missing, the skill logs a warning naming the missing tool(s) and exits without error. The trigger remains enabled — tools may be added to the team later, and the next firing will re-check. This is a runtime gate, not a bootstrap-time gate: triggers are created regardless of tool availability.
-
-Browser tools are optional but recommended for interactive search (requires `browser:` config).
-
-#### Notification Policy
-
-Schedule triggers have no source channel (per Triggers.md). Learning is non-notifying by default:
-- Results stored in memory (searchable) and vault journal (progression tracking)
-- If findings are significant enough to report, the learning skill uses `escalate(message, reason)` to notify the parent team
-- The parent decides whether to surface the findings to operators
-- This avoids the "tasks without sourceChannelId are an error" path documented in Triggers.md
-
-#### Confidence Tagging Convention
-
-Stored learnings include a structured confidence tag in content with four fields: `confidence` (high/medium/low), `corroborated` (independent root domain count), `domains` (comma-separated list), and `verified` (ISO date). The claim text follows, along with source URLs. See [[Memory-System#Learning-Originated Entries]] for the tag format.
-
-#### Safety Rails
-
-- **Cross-domain corroboration**: Single-source findings are reference-only. Lessons require 2+ independent root domains confirming the same claim.
-- **Mirror detection**: Near-duplicate content from different domains counts as one source, preventing inflated corroboration from syndicated or scraped copies.
-- **Deprioritized sources**: Sources with 3+ contradicted findings are deprioritized for 90 days, preventing repeated time spent on unreliable sources.
-- **Memory budget awareness**: `max_learnings_per_session` prevents flooding the ~50 injection budget
-- **No auto-supersede**: Contradictions flagged, not auto-resolved (human or team decision needed)
-- **Session duration budget**: `max_duration_minutes` (default 30) prevents runaway learning sessions. Checked before each topic iteration (Phase 2) and URL fetch (Phase 3). If exceeded, the in-progress operation completes, the journal is written, and the session exits gracefully
-- **Circuit breaker**: If learning trigger fails 3 consecutive times, auto-disabled (existing trigger mechanism)
-- **Topic containment**: Searches derived from the team's `scope_keywords`, not open-ended
-- **Duplicate prevention**: Deterministic key format `learn:{topic_slug}:{claim_hash}` + `memory_search` check
-- **Progression tracking**: Vault journal with TTL-based source cache prevents redundant work
-- **Exhaustion detection**: Topics with 3+ consecutive no-finding sessions deprioritized automatically
-- **Non-notifying default**: Results stored, not pushed — avoids notification spam from scheduled tasks
+Key architectural decisions:
+- **Cross-domain corroboration:** 3+ independent root domains → high confidence (lesson); 2 → medium; 1 → reference only. Mirror/syndicated content counts as one source.
+- **Vault journal, not memory:** Learning progression state (`learning:{team}:{subagent}:journal`) is operational data stored in vault, keeping memory focused on knowledge.
+- **Parent-only trigger management:** Subagents cannot create, enable, or disable their own learning triggers.
+- **Non-notifying default:** Results stored in memory; significant findings escalated via `escalate()`.
 
 **Consequences:**
-- Teams gain autonomous knowledge acquisition without new infrastructure (reuses triggers, memory, web tools, vault)
-- Cross-domain corroboration prevents single-source misinformation from becoming lessons — only well-corroborated findings earn lesson status
-- Deprioritized source tracking reduces wasted cycles on unreliable sources while allowing recovery after 90-day expiry
-- Mirror detection prevents inflated confidence from syndicated content, requiring genuinely independent sources
-- Learning progression state in vault (not memory) keeps operational data out of prompts
-- TTL-based source cache balances freshness vs. redundancy without permanent URL bans
-- Parent-only trigger management preserves existing authorization model
-- Non-notifying default aligns with schedule trigger semantics (no source channel)
-- Journal loss is non-fatal (treated as first run; existing memories prevent re-storing duplicates)
-- The three-store model (vault/memory/files) needs explicit documentation to prevent inconsistent team behavior
+- Autonomous knowledge acquisition using existing infrastructure (triggers, memory, web tools, vault)
+- Cross-domain corroboration prevents single-source misinformation from becoming lessons
+- Journal loss is non-fatal (treated as first run; existing memories prevent duplicates)
+
+See [[Self-Evolution#Autonomous Learning]] for the full 6-phase cycle, vault journal structure, duration budget, and interaction with `window` triggers. See [[Self-Evolution#Runtime Tool Bundle Check]] for the required tools gate. See [[Team-Configuration#Autonomous Learning]] for configuration defaults.
 
 ---
 
@@ -904,64 +699,17 @@ See [[Self-Evolution#Self-Reflection]], [[Triggers#Reflection Trigger]], [[Organ
 
 **Supersedes:** Dead-Letter Detection section of [[Architecture-Decisions#ADR-36]]
 
-**Context:** ADR-36 introduced dead-letter detection as a scheduled trigger on the main team, consuming an LLM session every 10 minutes to run a SQL scan. This is unnecessary overhead — the detection logic requires no LLM judgment. It also couples a system-level concern to the main team's trigger/task pipeline. The existing codebase has precedent for infrastructure-level periodic checks: `cleanOlderThan()` for channel interaction cleanup, BrowserRelay idle cleanup.
+**Context:** ADR-36 introduced dead-letter detection as a scheduled trigger consuming an LLM session every 10 minutes for a SQL scan. The detection logic requires no LLM judgment — this is unnecessary overhead coupled to the main team's trigger pipeline.
 
-**Decision:** Stall detection is a periodic infrastructure check in `task-consumer.ts`, not a trigger.
-
-#### Execution Model
-
-A `startStallDetector()` function runs a `setInterval` every 10 minutes inside the task-consumer module. Called from bootstrap after trigger engine init. No LLM session, no task queue entry, no trigger row. Stopped via `stopStallDetector()` on graceful shutdown.
-
-Always-on, non-configurable. Not visible in the Trigger Manager panel — it is infrastructure, not a managed trigger. The Stall Detection Monitor panel on the Admin Dashboard queries `task_queue` directly (unchanged from ADR-36).
-
-#### Detection Rules
-
-Query `task_queue` for non-terminal tasks exceeding thresholds:
-
-- `pending` > 1 hour → warning
-- `pending` or `running` > 24 hours → error + escalation
-
-Exclusions:
-
-- `cancelled` tasks (terminal, not stalled)
-- Tasks with status `done` or `failed` (terminal)
-
-Re-alert behavior: each scan re-alerts for tasks still exceeding thresholds. Repeated warnings on successive scans are intentional — keeps stalled tasks visible until resolved.
-
-#### Alert Routing
-
-Follows the same routing semantics as the former trigger-based scan:
-
-- `sourceChannelId` present on stalled task → route alert to originating channel
-- `sourceChannelId` absent (schedule-triggered tasks, escalations) → route via `escalate()` to the stalled task's parent team, following the standard escalation chain (child → parent → main → user)
-
-Stall alerts are engine-level system notifications (like overlap alerts per [[Triggers#Overlap Alerts]]), not task-completion notifications. They bypass the task-notification pipeline in Channel-Adapters. This is consistent with how overlap alerts already work.
-
-#### Migration / Cleanup
-
-Bootstrap sequence:
-
-1. `DELETE FROM trigger_configs WHERE team = 'main' AND name = 'dead-letter-scan'`
-2. `initTriggerEngine()` / `loadFromStore()` — old trigger no longer loaded
-3. `startStallDetector()` — new infrastructure detector begins
-
-Order matters: cleanup BEFORE trigger load prevents the old trigger from registering and firing alongside the new detector.
-
-No schema changes — detection queries existing `task_queue` fields (`status`, `created_at`, `team`, `options→sourceChannelId`).
-
-#### Operator Visibility
-
-- **Admin Dashboard:** Stall Detection Monitor panel (renamed from Dead-Letter Monitor) queries `task_queue` directly. Panel is unchanged — it reads task_queue, not trigger state.
-- **Trigger Manager:** the `dead-letter-scan` trigger no longer appears. Stall detection is not a trigger and is not managed through Trigger Manager.
-- **Logging:** same structured log entries (warn/error/debug levels), attributed to "stall detector" instead of "dead-letter-scan trigger". See [[Logging#Stall Detection Events]].
+**Decision:** Stall detection is a periodic infrastructure check (`setInterval` every 10 min in `task-consumer.ts`), not a trigger. Thresholds: `pending` > 1 hour → warning; `pending`/`running` > 24 hours → error + escalation. Alerts route to `sourceChannelId` when present, otherwise `escalate()` up the hierarchy. Always-on, non-configurable, no schema changes.
 
 **Consequences:**
-- Stalled tasks surfaced within 10 minutes of threshold breach (unchanged).
-- No LLM sessions consumed for stall checks.
-- One fewer trigger on the main team.
-- No schema changes.
-- Detection applies to all tasks regardless of source.
-- Always-on — no admin toggle to accidentally disable.
+- Stalled tasks surfaced within 10 minutes (unchanged behavior)
+- No LLM sessions consumed for stall checks
+- One fewer trigger on the main team
+- Always-on — no admin toggle to accidentally disable
+
+See [[Durability-Recovery#Stall Detection]] for operational details and [[Scenarios#18. Stall Detection]] for the end-to-end walkthrough.
 
 ---
 
@@ -1034,3 +782,127 @@ For the full adoption flow with match decision tree, see [[Skill-Repository#Skil
 - The propose+confirm model adds an orchestrator approval step to self-evolution, trading autonomy for oversight.
 
 **Supersedes:** ADR-33 team-level learning trigger approach (learning is now subagent-level). ADR-37 team-level reflection approach (reflection is now subagent-level). ADR-14 "orchestrator can also invoke skills directly" (orchestrators always delegate to subagents).
+
+---
+
+### ADR-41: Daily-ops vs Org-ops Concurrency
+
+**Status:** Accepted
+**Partial supersede of ADR-9:** the "one session per team" invariant is relaxed for daily-ops.
+
+**Context:** ADR-9's "one session per team" invariant forces every operation to serialize. The diagnostic evidence at [[Scenarios#19-Minute Trading Cycle Evidence]] shows an 11-call sequential `query_team` chain consuming 19 minutes for work that could run concurrently. Many team operations are read-heavy or append-only (memory queries, peer queries, log writes) and do not require the preemption guarantee that ADR-9 gives the structural path.
+
+**Decision:** Classify every team operation as **daily-ops** (parallel allowed) or **org-ops** (serialized via a per-team mutex). A team may process up to `max_concurrent_daily_ops` (default 5) concurrent sessions; org-ops block new daily-ops admission and wait for in-flight daily-ops to drain before running.
+
+**Concurrency rule:**
+- **Daily-ops** (read-heavy, append-only, per-key mutations): parallel up to `max_concurrent_daily_ops` (default 5).
+- **Org-ops** (structural changes, governance mutations): single-flight per-team mutex.
+- **Per-key exception:** mutable stores like `memories` use per-`subject_key` locking so concurrent writes to different keys proceed in parallel while same-key writes serialize. Derived indexes (e.g., `memory_chunks_fts`) follow the parent store's lock.
+
+**Org-ops tool set** (single-flight per team): `spawn_team`, `shutdown_team`, `update_team`, `modify_subagent`, memory-schema edits, `register_plugin_tool`, `update_trigger`.
+
+**Drain policy:** When an org-op queues while daily-ops are in flight, the mutex waits for in-flight daily-ops to finish, blocks new daily-ops admission, then runs. No mid-flight abort.
+
+**Consequences:**
+- Peer fan-out via `query_teams` becomes wall-clock `max(child_duration)` instead of `sum(...)`.
+- SQLite WAL writer serialization is the architectural bound; flagged for review at > 10 teams × > 3 daily-ops each.
+- Priority-admission order from ADR-9 is preserved for the structural path; daily-ops admission is unordered within the cap.
+
+See [[Architecture#Execution Model]] for the canonical pool + mutex diagram and [[Organization-Tools]] for per-tool class tagging.
+
+---
+
+### ADR-42: `window` Trigger Type for Continuous Watch
+
+**Status:** Accepted
+**Partial supersede of ADR-9:** extends the trigger-type set with a fourth kind (`window`). Sessions remain disposable per ADR-10.
+
+**Context:** Some duties require the team to be "on watch" during a specific window (e.g., market hours) with sub-minute responsiveness — not a discrete 15-minute cron. Vercel AI SDK's `streamText` has **no pause/resume primitive**, and Anthropic times out idle streams at ~10 minutes, so a literal long-lived self-motivated session is **not architecturally achievable** on our stack. Polling via a new trigger type delivers functional continuity while preserving ADR-10's disposable-session guarantee.
+
+**Decision:** Add `window` as a fourth trigger type inside the existing Trigger Engine (ADR-7), peer to `schedule` / `message` / `keyword`. The engine opens the window on a cron expression, fires ticks at `tick_interval_ms` cadence while open, and closes on the exit cron. Each tick dispatches a fresh disposable session.
+
+**`window` config fields** (stored in `trigger_configs`):
+
+| Field | Purpose |
+|-------|---------|
+| `watch_window` | cron expression defining when polling is active |
+| `tick_interval_ms` | cadence within window (default 30000) |
+| `max_tokens_per_window` | hard cap per `watch_window` occurrence |
+| `max_ticks_per_window` | hard cap on tick count per window |
+| `overlap_policy` | Reuses existing trigger overlap policy (`skip-then-replace`, `always-skip`, `always-replace`, `allow`) — applies when a prior tick is still running |
+
+**Correctness model:** Each tick spawns a fresh disposable session per ADR-10. Tick idempotency is the team's responsibility — subagents persist progress keys in memory (e.g., `last_scan_cursor`, `last_event_id`) so repeat ticks do not duplicate work. Rate limiting against external sources uses existing `web_fetch` with an optional `rate_limit_key` parameter plus per-team per-domain token buckets documented in [[Team-Configuration]].
+
+**Warm session cache is explicitly deferred.** This ADR ships polling only. A future ADR (to be numbered on creation — **not** ADR-44, which is reserved for the Activation Decision Framework) may add a warm-session cache after polling proves its value; that ADR will need to reconcile with ADR-10's "sessions are disposable" statement and explicitly exclude vault secret reads from any cache.
+
+**Consequences:**
+- User-facing "continuous watch" semantics without a persistent LLM stream.
+- Each tick start pays one prompt-cache warmup cost (inherent to ADR-23).
+- Window boundaries: "complete current tick, do not start new ticks past window end"; holiday calendar is a plugin; `watch_window` cron uses the server's configured timezone (see [[Triggers#Timezone Handling]]).
+- No parallel scheduler — scheduling remains unified under the Trigger Engine (ADR-7).
+- Provider-side stream-abort risk (Anthropic ~10-min idle timeout) is sidestepped entirely because each tick is a bounded call.
+
+See [[Triggers#window Trigger Type]] for the canonical state machine and [[Tool-Guidelines#Why window ticks feel long-running]] for the continuous-watch explainer.
+
+---
+
+### ADR-43: Work-Handoff via `enqueue_parent_task`
+
+**Status:** Accepted
+
+**Context:** During a window tick, a child team may detect an event that warrants the parent's immediate action (e.g., a news-scanner detects breaking news mid-market). The existing `escalate()` tool is a notification channel — it does not create work in the parent's queue. Forcing the parent to poll the child is inefficient; coupling children directly to peers would violate the hierarchy.
+
+**Decision:** Add `enqueue_parent_task(task, priority, correlation_id?)` as a new tool. Only the immediate parent is targetable (enforced by the existing parent-child check used by `query_team`). The payload carries **context only, not subagent directives** — the parent's orchestrator still decides routing. The existing `escalate()` notification tool is unchanged.
+
+`correlation_id` is an opaque string supplied by the caller (e.g., a UUID). If omitted, the engine generates one. The engine uses it for dedup (same ID within 60 s is deduplicated) and rate-cap accounting.
+
+**Hierarchy preservation (ADR-40):** The child does not bypass the parent's orchestrator. It writes a row to the parent's `task_queue` with the specified priority; the parent's task consumer dequeues it and routes through the orchestrator → subagent chain exactly as ADR-40 requires. This is push-based delegation, not peer-to-peer skill invocation.
+
+**Guard:** per-child per-minute rate cap (default 10 / min). Same `correlation_id` within 60 s is also deduplicated as an implementation-level safeguard.
+
+**Consequences:**
+- ADR-40 invariant (orchestrators always delegate; main routes only) is preserved.
+- `escalate()` remains informational; `enqueue_parent_task` handles work handoff.
+- Work-handoff storms are bounded by the rate cap.
+- Parent queue's priority admission (ADR-9) ensures high-priority handoff tasks jump ahead of routine work.
+
+See [[Organization-Tools#enqueue_parent_task]] for the canonical flowchart.
+
+---
+
+### ADR-44: Activation Decision Framework (Tier 1 System Rule)
+
+**Status:** Accepted
+
+**Context:** The existing Task Routing Decision Framework in [[Tool-Guidelines]] answers *who* does work (main → team → subagent). It does **not** teach LLMs *when* work should be on-demand vs trigger-scheduled vs continuously watched. Without a Tier 1 rule (ADR-3), every team — including future ones — will default to on-demand `query_team` even when a trigger or `window` is the correct activation. This is a system-wide gap, not a per-team coaching issue.
+
+**Decision:** Introduce the Activation Decision Framework as a Tier 1 system rule in the rule cascade. Every team's orchestrator and subagents inherit it via the existing rule distribution mechanism — no team-level YAML edits required.
+
+**The framework answers one question:** *"What activates this work?"*
+- User asks now → on-demand (`query_team` / `query_teams`)
+- Recurring clock → `schedule` trigger
+- Inbound user message → `message` trigger
+- Keyword in channel → `keyword` trigger
+- Continuous watch in a window → `window` trigger (ADR-42)
+
+**Activation vs Routing — two independent decisions:**
+- **Activation** (new) answers *when* → choose trigger or on-demand mode.
+- **Routing** (existing) answers *who* → choose team and subagent.
+- An orchestrator consults Activation first, then Routing.
+
+**Design inspiration:** The Hermes Agent (NousResearch) validates the cron + memory + silent-no-op pattern for delivering continuous-watch UX without a persistent LLM stream. OpenHive adopts that pattern — periodic ticks, memory cursors, and a no-op return contract — scoped to the `window` trigger type.
+
+See [[Tool-Guidelines#Why window ticks feel long-running]] for the full continuous-watch explainer (guard-on-duty analogy), the no-op tick contract (`{ action: "noop", reason: string }`), and cursor discipline (namespaced `<subagent_name>:<cursor_name>`).
+
+**Tier 1 distribution:**
+- The framework is delivered via the existing rule cascade to every team's orchestrator and subagents.
+- [[Rules-Architecture]] enumerates Tier 1 topics; this ADR adds "activation-mode selection" to that list.
+- Every existing team (main, trading, financial-news, stock, paper-trader) and every future team inherits the framework automatically.
+
+**Consequences:**
+- Every team self-selects the right activation mode without per-team configuration.
+- The framework is a **strong signal**, not an enforced constraint — the LLM may still pick on-demand when a trigger would be correct. [[Self-Evolution]] reflection cycles flag repeated on-demand use of a pattern that should be trigger-driven.
+- Orchestrator subagent templates embed "Before delegating, consult the Activation Decision Framework" as a standard reminder.
+- The no-op contract and cursor discipline are enforceable via subagent Responsibilities (see [[Subagents#Window-Trigger Subagents]]).
+
+See [[Tool-Guidelines#Activation Decision Framework]] for the canonical decision flowchart.

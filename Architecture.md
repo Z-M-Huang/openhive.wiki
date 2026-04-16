@@ -10,6 +10,7 @@ OpenHive is a rules-first agentic system. Behavior lives in markdown rules; infr
 
 - [Architecture Overview](#architecture-overview)
 - [Uniform Recursive Design](#uniform-recursive-design)
+- [Execution Model](#execution-model)
 - [[Organization-Tools]] -- Control plane: org tree, tools, routing metadata (list_teams), task queue, escalation scenarios
 - [[Team-Configuration]] -- config.yaml, secrets, provider profiles, rule cascade, skills/subagents
 - [[Memory-System]] -- Memory: search pipeline, embedding config, per-team isolation
@@ -185,6 +186,57 @@ flowchart TD
 - Plugin tools are namespaced: `{team_name}.{tool_name}`
 - `loadPluginTools(teamName, requiredTools, allowedTools)` returns only tools from that team's plugin directory
 - Cross-team tool shadowing is impossible
+
+---
+
+## Execution Model
+
+Every team operation is classified as **daily-ops** (parallel allowed) or **org-ops** (serialized via a per-team mutex). A team may process up to `max_concurrent_daily_ops` (default 5) concurrent sessions; org-ops block new daily-ops admission and wait for in-flight daily-ops to drain before running.
+
+**Canonical pool + mutex diagram** (ADR-41; referenced from ADRs, `Organization-Tools`, and scenario walkthroughs):
+
+```mermaid
+flowchart TD
+    Op[Team Operation] --> Class{Classify}
+    Class -->|daily-ops| Pool[Concurrent Pool<br/>≤ max_concurrent_daily_ops]
+    Class -->|org-ops| Mutex[Per-team Mutex<br/>single-flight]
+
+    Pool --> SA[daily-ops Session A]
+    Pool --> SB[daily-ops Session B]
+    Pool --> SC[daily-ops Session C]
+
+    Mutex --> SS[org-ops Session<br/>structural change]
+
+    SA -. shared reads / row-level atomic writes .-> DB[(SQLite WAL)]
+    SB -. shared reads / row-level atomic writes .-> DB
+    SC -. shared reads / row-level atomic writes .-> DB
+    SS -. exclusive for this team .-> DB
+```
+
+### Concurrency Rule
+
+- **Daily-ops** (read-heavy, append-only, per-key mutations): parallel up to `max_concurrent_daily_ops` (default 5).
+- **Org-ops** (structural changes, governance mutations): single-flight per-team mutex.
+- **Per-key exception:** mutable stores like `memories` use per-`subject_key` locking so concurrent writes to different keys proceed in parallel while same-key writes serialize.
+
+**Org-ops tool set** (single-flight per team): `spawn_team`, `shutdown_team`, `update_team`, `modify_subagent`, memory-schema edits, `register_plugin_tool`, `update_trigger`.
+
+**Drain policy:** an org-op waits for in-flight daily-ops to finish, blocks new daily-ops admission, then runs. No mid-flight abort.
+
+See [[Architecture-Decisions#ADR-41 Daily-ops vs Org-ops Concurrency]] for the full rule and [[Organization-Tools]] for per-tool class tagging.
+
+### Trigger Activation Modes
+
+Four trigger types fire tasks into the queue. The `window` trigger (ADR-42) delivers continuous-watch semantics via periodic ticks + memory cursors + no-op returns — no persistent session.
+
+| Trigger Type | Fires On | Use |
+|--------------|----------|-----|
+| `schedule` | cron expression | Recurring clock work |
+| `message` | inbound message | Per-message work |
+| `keyword` | keyword in channel | Keyword-gated work |
+| `window` | cron-open / cron-close with `tick_interval_ms` inside | Continuous watch during a window |
+
+See [[Triggers]] for trigger-engine details and [[Tool-Guidelines#Activation Decision Framework]] for when to pick each.
 
 ---
 

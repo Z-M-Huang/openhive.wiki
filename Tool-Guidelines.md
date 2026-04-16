@@ -6,6 +6,74 @@ For how system rules fit into the rule cascade, see [[Rules-Architecture#System 
 
 ---
 
+## Activation Decision Framework
+
+Before asking *who* does the work, ask *when* the work should run. An orchestrator consults this framework first; routing decisions come after.
+
+> **Activation vs Routing — two independent decisions:**
+> - **Activation** (this section) answers *when* → choose trigger or on-demand.
+> - **Routing** (next section) answers *who* → choose team and subagent.
+
+### Decision Flowchart
+
+```mermaid
+flowchart TD
+    Q{What activates this work?}
+    Q -->|User asks now| OD["on-demand<br/>query_team / query_teams"]
+    Q -->|Recurring clock| SCH["schedule trigger"]
+    Q -->|Inbound user message| MSG["message trigger"]
+    Q -->|Keyword in channel| KW["keyword trigger"]
+    Q -->|Continuous watch in a window| WIN["window trigger - ADR-42"]
+
+    WIN --> Cur["persist memory cursor per tick<br/>(namespaced: subagent:cursor_name)"]
+    WIN --> NoOp["return no-op marker when nothing changed"]
+    WIN --> Wake{Event detected?}
+    Wake -->|work handoff| EPT["enqueue_parent_task - ADR-43"]
+    Wake -->|info only| Esc["escalate"]
+```
+
+**Rule of thumb:** if the same task would be run on a clock, by event, or by continuous watch, it belongs in the trigger engine (ADR-7). On-demand is for work the user is asking for *right now*.
+
+### Why window ticks feel long-running
+
+Literal long-running sessions are architecturally impossible on the Vercel AI SDK: `streamText` has no pause/resume primitive, and Anthropic times out idle streams at ~10 min. The `window` trigger does **not** pretend otherwise. Instead it delivers **functional continuity** — the user-facing experience of "this team is on duty" — through four mechanisms working together:
+
+```
+Security guard on duty 9am–5pm (real-world analogy)
+  ✗ One uninterrupted 8-hour conscious state → impossible (humans blink)
+  ✓ Periodic rounds every N minutes          → watch_window + tick_interval_ms
+  ✓ Logbook between rounds                   → memory cursors (ADR-29)
+  ✓ Silent when nothing happens              → no-op return (Hermes [SILENT])
+  ✓ Shift handoff                            → window close/open boundary
+```
+
+The LLM experiences: "I'm on watch from 9:30 to 16:00; I wake every 30 s to check; my cursor tells me what I already saw; I stay silent when nothing changed." Each tick is a fresh disposable session per [[Architecture-Decisions#ADR-10 Disposable Sessions with Durable Workflow State in SQLite]] — continuity lives in memory, not in process state.
+
+### No-op Tick Contract
+
+A `window`-tick subagent MUST return a structured no-op marker when its scan finds nothing actionable:
+
+```
+{ "action": "noop", "reason": "<why nothing to do>" }
+```
+
+- This shape is canonical. Any other no-activity signal (empty string, `null`, `"nothing to report"`) is treated as a real result.
+- The trigger engine treats a no-op return as success with empty output: **no downstream notification, no parent-queue insertion, no memory mutation beyond the cursor update**.
+- Rationale: prevents tick churn from polluting parent queues and notification channels; makes the continuous-watch experience cheap.
+
+See [[Subagents#Window-Trigger Subagents]] for the enforceable Responsibilities template.
+
+### Cursor Discipline
+
+Window-tick subagents MUST persist progress keys in memory so repeat ticks do not duplicate work:
+
+- Typical keys: `last_scan_cursor`, `last_event_id`, `window_start_summary`.
+- Each disposable session reads cursors at tick start, writes updated cursors at tick end (via `memory_save`; see [[Memory-System]]).
+- **Namespacing is required**: `<subagent_name>:<cursor_name>` (e.g., `news-scanner:last_event_id`). Memory supersede (ADR-29) uses `subject_key`; the namespace prevents collision when multiple subagents share a team.
+- The LLM experiences continuity through memory recall, not through process state.
+
+---
+
 ## Task Routing Decision Framework
 
 When you receive a task, work through these steps in priority order. Stop at the first match.
@@ -44,6 +112,20 @@ You make the judgment calls. The code ensures those calls execute safely within 
 ### Organization Tools
 
 Use `list_teams()` before every routing decision -- do not assume you know what children exist. Prefer `delegate_task()` for work that takes time; use `query_team()` only for quick lookups that the child can answer immediately. Use `get_status()` to monitor progress on delegated work.
+
+**Peer fan-out rule:** when querying **two or more** peers with independent inputs, use `query_teams()` (plural). Never describe the fan-out as a numbered list of sequential steps in a prompt — the LLM will execute it sequentially. `query_teams()` makes parallelism explicit and bounds wall-clock to `max(child_duration)` instead of `sum(...)`. See [[Organization-Tools#query_teams — Parallel Fan-out]].
+
+**Work-handoff rule:** use `escalate()` for "FYI, parent" (no parent queue mutation). Use `enqueue_parent_task()` for "parent, please do Y now" (priority admission into parent's queue, preserving ADR-40 hierarchy). See [[Organization-Tools#enqueue_parent_task — Work Handoff]].
+
+#### `query_teams` Partial Failure
+
+`query_teams` returns `{team, ok, result_or_error}[]`. The orchestrator decides how to handle partial results:
+
+- **Proceed with partial results** when the missing child's answer is non-critical for the current decision.
+- **Retry the failed subset** when the decision requires all children. Wrap the retry in a fresh `query_teams` call targeting only the failed teams; do not retry silently inside a loop without a bound.
+- **Abort and escalate** when too many children fail or a specific critical child is missing.
+
+Do not treat `{ok: false}` as a fatal error for the whole fan-out unless the orchestrator's routing logic requires it.
 
 For tool definitions and parameters, see [[Organization-Tools#org-tools.ts]].
 

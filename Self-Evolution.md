@@ -204,6 +204,16 @@ This ensures:
 
 If a subagent determines that its learning cycle needs adjustment (different schedule, different focus areas), it uses `escalate()` to request the change from the orchestrator. The orchestrator evaluates the request and updates the trigger configuration if appropriate.
 
+### Interaction with `window` Triggers
+
+If the team has an active `window` trigger (ADR-42) and a learning trigger fires while the window is **open**, the learning cycle is deferred to the next nightly firing. Rationale:
+
+- The `window` trigger holds the team's on-duty semantics (e.g., market hours). Displacing its tick cadence with a learning cycle would break the "continuous watch" contract.
+- Learning is a background activity (nightly, off-hours by default); its findings do not depend on real-time window state.
+- The deferral is a no-op run: the learning skill checks `trigger_configs` for an open `window` on the same team and exits gracefully with a `deferred: window open` log entry. No circuit-breaker increment.
+
+If the team has **no** active window trigger, learning runs as scheduled. Teams whose `watch_window` overlaps the default 2 AM learning time should either adjust their `watch_window` or accept that learning will only run on nights when the window is closed.
+
 ### Runtime Tool Bundle Check
 
 When a `learning-cycle-{subagent}` trigger fires, the skill checks that all 6 tools in the required tool bundle are present in the team's `allowed_tools` before executing:
