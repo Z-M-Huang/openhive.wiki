@@ -1,6 +1,6 @@
 # Architecture Decisions
 
-This is a living document. New ADRs are added as the system evolves. Fully superseded ADRs from pre-0.5.0 have been removed. Active ADRs are append-only. Partially superseded ADRs use a `**Superseded:**` annotation after Status.
+This is a living document. New ADRs are added as the system evolves. Fully superseded ADRs from pre-4.6.3 have been removed. Active ADRs are append-only. Partially superseded ADRs use a `**Superseded:**` annotation after Status.
 
 ---
 

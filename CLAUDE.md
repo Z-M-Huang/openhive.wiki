@@ -1,6 +1,6 @@
 # OpenHive Wiki
 
-Documentation for the OpenHive AI agent orchestration platform. Version 0.5.0.
+Documentation for the OpenHive AI agent orchestration platform. Version 4.6.3.
 
 ## Core Architecture Invariant
 
@@ -14,7 +14,7 @@ Main → Orchestrator → Subagents → Skills → Plugins.
 
 ## Version
 
-0.5.0. Do not reference v4, v3, or prior versions in page content.
+4.6.3. Do not reference v3 or prior versions in page content.
 Version references inside ADR historical text (Context/Decision sections) are preserved as-is.
 
 ## Canonical Ownership Rule
@@ -57,7 +57,7 @@ with `[[PageName#Section]]` syntax. Never duplicate explanatory content.
 
 ## ADR Conventions
 
-- Fully superseded ADRs are deleted entirely (0.5.0 clean start).
+- Fully superseded ADRs are deleted entirely (4.6.3 clean start).
 - Partially superseded ADRs use a `**Superseded:**` line after Status.
 - When deleting an ADR, update the intro text and any back-references in replacement ADRs.
 
